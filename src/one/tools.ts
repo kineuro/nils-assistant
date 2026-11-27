@@ -79,7 +79,15 @@ import {
   type Sessions,
   selectionSpec,
 } from "../stations/pipelines.ts";
-import { type Axis, type AxisValue, catalogOf, derivedRef, madeOn, prelude } from "../stations/prelude.ts";
+import {
+  type Axis,
+  type AxisValue,
+  catalogOf,
+  derivedRef,
+  madeOn,
+  prelude,
+  readAsOf,
+} from "../stations/prelude.ts";
 import { failedOf, readRun } from "../stations/run-read.ts";
 import { CARD_OF, type ChangeKind, theChanges } from "./changes.ts";
 import { SHAPED_FILE } from "./chart.ts";
@@ -664,6 +672,12 @@ export function sortingLine(
       `a fine value within ${w.axis} = ${w.value}, the wider choice${wide.length > 1 ? `, which covers ${wide.join(", ")}` : ""}`,
     );
   }
+  // a fine value the registry reads as its wider one when it is written alone, and the clause that keeps it alone
+  const wider = readAsOf(x);
+  if (wider)
+    kin.push(
+      `written alone it is read as ${wider.axis} = ${wider.value}; ["=", {exact: true}, ["axis", {}, "${a.name}"], "${x.id}"] keeps it alone`,
+    );
   const means = typeof x.description === "string" ? x.description.replace(/\s+/gu, " ").trim() : "";
   return `scan sorting ${a.name} = ${x.id}${label}${also.length ? `, also known as ${also.join(", ")}` : ""}${kin.length ? ` (${kin.join("; ")})` : ""}${means ? `: ${means}` : ""}`;
 }
@@ -735,7 +749,10 @@ export function sortingFound(axes: readonly Axis[], ws: readonly string[]): stri
 /** What the catalog says of one axis's values, for a lookup of the axis by its name: the wider values first, then each value it describes or relates. Empty where it says nothing. */
 export function axisAbout(axis: Axis, axes: readonly Axis[]): string[] {
   const told = (x: AxisValue) =>
-    Boolean(x.description) || (x.covers ?? []).length > 0 || (x.within ?? []).length > 0;
+    Boolean(x.description) ||
+    (x.covers ?? []).length > 0 ||
+    (x.within ?? []).length > 0 ||
+    readAsOf(x) !== null;
   const wide = axis.values.flatMap((x) =>
     (x.within ?? []).flatMap((w) => {
       const v = w && typeof w.axis === "string" ? axisValueOf(axes, w.axis, w.value) : null;

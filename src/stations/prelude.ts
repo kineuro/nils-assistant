@@ -42,6 +42,11 @@ export interface AxisValue {
   covers?: string[];
   /** On a finer axis: the coarser value that covers this one, the wider choice. */
   within?: { axis: string; value: string }[];
+  /**
+   * On a finer axis: the wider value the registry reads this one as when a clause names it alone (a lone
+   * `body_part = brain` is read as `body_region = head`); `exact: true` in the clause's options keeps it alone.
+   */
+  read_as?: { axis: string; value: string };
 }
 export interface Axis {
   name: string;
@@ -186,12 +191,28 @@ export function kinOf(v: AxisValue, finer?: string): string {
   return parts.join("; ");
 }
 
+/** The wider value a fine value is read as when it is written alone, where the catalog says one; null otherwise. */
+export function readAsOf(v: AxisValue): { axis: string; value: string } | null {
+  const r = v.read_as;
+  return r &&
+    typeof r === "object" &&
+    typeof r.axis === "string" &&
+    typeof r.value === "string" &&
+    r.axis &&
+    r.value
+    ? { axis: r.axis, value: r.value }
+    : null;
+}
+
 /**
  * One axis as the summary carries it: the line of its values as before, and under it one line for each value the
  * catalog says something of, its meaning and its place under a wider value or over finer ones. A person's "brain"
  * was once written as the fine value of that name, where the region was meant, because the summary listed bare
  * names. Only what the catalog gives is written: a value with no description and no relation gets no
  * line, the words a person knows a value by stay with the search, and a catalog without these fields reads as before.
+ *
+ * A fine value the registry reads as its wider one when it is written alone (`read_as`) says so in a few words on
+ * its line, with how it is kept alone, and gets a line for that even where it has no description.
  */
 export function renderAxis(a: Axis, all: readonly Axis[] = []): string[] {
   const coarser = all.filter((x) => x.coarse_of === a.name).map((x) => x.name);
@@ -210,10 +231,14 @@ export function renderAxis(a: Axis, all: readonly Axis[] = []): string[] {
     // a coarse value that covers only its namesake says nothing the name does not
     const own = (v.covers ?? []).length === 1 && v.covers?.[0] === v.id;
     const kin = own ? "" : kinOf(v, a.coarse_of);
+    const wider = readAsOf(v);
     // on the finer axis the relation is told once, by the coarse value's line: a value with no meaning gets none
-    if (!means && !(kin && (v.covers ?? []).length)) continue;
+    if (!means && !(kin && (v.covers ?? []).length) && !wider) continue;
     const text = means.length > MEANING_CHARS ? `${means.slice(0, MEANING_CHARS).trimEnd()}…` : means;
-    out.push(`  - ${v.id}${kin ? ` (${kin})` : ""}${text ? `: ${text}` : ""}`);
+    const about = [kin, wider ? `alone read as ${wider.axis} = ${wider.value}, exact: true keeps it` : ""]
+      .filter(Boolean)
+      .join("; ");
+    out.push(`  - ${v.id}${about ? ` (${about})` : ""}${text ? `: ${text}` : ""}`);
   }
   return out;
 }
