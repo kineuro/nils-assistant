@@ -1,0 +1,611 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// What the registry read, relayed to the model as it is, with made-up names
+// and numbers. A chat wrote the fine value of a word's own name where the
+// wider one was meant, put a condition of three items on a fourth that could
+// never meet it, and then explained the count of none as a fact of the data.
+// The registry now says these things itself; held here:
+// - a reading among a draft's repairs (a value under its stored word, a fine
+//   value written alone read as its wider one) reaches the model whole, with
+//   what to do, and a wider reading is said in the answer;
+// - the warning of a set emptied by two conditions that never hold together
+//   (emptied_by) sends the model to draft again, once a turn;
+// - a count of 0 is none as an empty list is: never explained, never probed;
+// - the summary and the search say which fine value is read wider alone;
+// - a registry that sends none of it is read as before.
+
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+
+const dir = mkdtempSync(join(tmpdir(), "reads-"));
+process.env.ASSISTANT_LEDGER = join(dir, "seam.sqlite");
+
+const { stubEngine } = await import("./child/stub-engine.ts");
+const { probeEngineAuth, registerStation } = await import("../src/seam/for.ts");
+const { loadManifests } = await import("../src/stations/manifest.ts");
+const { conversationOf, newTurn } = await import("../src/one/state.ts");
+const {
+  answersNone,
+  axisAbout,
+  emptiedOf,
+  readingsNext,
+  readingsOf,
+  searchCatalog,
+  sortingLine,
+  TOOLS,
+  warningsNext,
+  warningsOf,
+  ZERO_GUARD,
+} = await import("../src/one/tools.ts");
+const { complaintsOf, flawedComplaint, widerSaidComplaint } = await import("../src/one/checks.ts");
+const { factsSummary } = await import("../src/one/facts.ts");
+const { loadSkills } = await import("../src/one/skills.ts");
+const { forgetPrelude, renderAxis, renderCatalog } = await import("../src/stations/prelude.ts");
+type Catalog = import("../src/stations/prelude.ts").Catalog;
+
+/** The fixture catalog as a registry serves it before it says which fine value is read wider. */
+const BEFORE = JSON.parse(readFileSync("test/vectors/catalog-vocabulary.json", "utf8")) as Catalog;
+/** The same catalog with the one fine value its pack declares as read as its wider value when written alone. */
+const CATALOG: Catalog = {
+  ...BEFORE,
+  axes: BEFORE.axes?.map((a) =>
+    a.name === "body_part"
+      ? {
+          ...a,
+          values: a.values.map((v) =>
+            v.id === "brain" ? { ...v, read_as: { axis: "body_region", value: "head" } } : v,
+          ),
+        }
+      : a,
+  ),
+};
+
+const EXACT = '["=", {exact: true}, ["axis", {}, "body_part"], "brain"]';
+/** A fine value written alone, read as its wider value, as the registry's repairs carry it. */
+const WIDER = {
+  path: "sets.eligible.where[1]",
+  what: "body_part = brain written alone was read as body_region = head, which covers brain and brain-neck; the stored document holds body_region = head.",
+  read: {
+    kind: "wider",
+    axis: "body_part",
+    wrote: "brain",
+    as_axis: "body_region",
+    as_value: "head",
+    exact: EXACT,
+  },
+};
+/** A value named by a maker's word, rewritten to the one stored word. */
+const WORD = {
+  path: "sets.t1.where[0]",
+  what: "technique FLASH is stored as SPGRE; the stored document holds SPGRE.",
+  read: { kind: "word", axis: "technique", wrote: "FLASH", as_axis: "technique", as_value: "SPGRE" },
+};
+/** A structural repair, as before: no reading. */
+const WRAPPED = { path: "sets.good.attach", what: "wrapped a lone relation in a list" };
+
+/** The warning of a set emptied by two conditions that never hold together, as the diagnosis carries it. */
+const EMPTIED_BY = {
+  code: "emptied_by",
+  path: "sets.eligible.where[0]",
+  message:
+    "swi keeps no row: disposition = acquisition (from eligible) and provenance = reconstruction (sets.swi.where[2]) hold together on no scan; without sets.eligible.where[0] swi holds 212 rows.",
+  next: "write swi as a set of its own without disposition = acquisition, or leave the clause out where the words do not put it on this item",
+};
+const stage = (set: string, name: string, rows: number, subjects: number) => ({
+  set,
+  grain: "stack",
+  stage: name,
+  rows,
+  subjects,
+});
+const FUNNEL = [
+  stage("eligible", "source", 4210, 300),
+  stage("eligible", "where disposition = acquisition", 3600, 290),
+  stage("swi", "source", 3600, 290),
+  stage("swi", "where provenance = reconstruction", 0, 0),
+];
+const NAMED = "no stack of swi survives where provenance = reconstruction; everything after it is empty";
+const diagnosis = (over: Record<string, unknown> = {}) => ({
+  valid: true,
+  issues: [],
+  repairs: [],
+  warnings: [],
+  funnel: [stage("eligible", "source", 4210, 300), stage("eligible", "where base = T1w", 31, 20)],
+  zero_rows: null,
+  ...over,
+});
+
+/** What each drafted document's preview answers: a count of none, an empty list, or a count. */
+const previews = new Map<number, unknown>();
+const COUNT = { level: "count", columns: ["rows", "subjects"], rows: [[31, 20]] };
+const ZERO = { level: "count", columns: ["rows", "subjects"], rows: [[0, 0]] };
+const EMPTY = { level: "record", columns: ["subject.code", "first"], rows: [], truncated: false };
+
+let reads = true;
+const engine = await stubEngine((c) => {
+  const p = c.path.split("?")[0];
+  const body = (c.body ?? {}) as { text?: string; document_id?: number };
+  const text = body.text ?? "";
+  if (p === "/api/capabilities") return { body: { auth: "off", detail: "sensitive" } };
+  if (p === "/api/ask/catalog") return { body: reads ? CATALOG : BEFORE };
+  if (p === "/api/ask/draft") {
+    const document = 100 + Number(/number (\d+)/u.exec(text)?.[1] ?? 0);
+    const has = (word: string): boolean => text.includes(word);
+    const repairs: unknown[] = [];
+    if (has("wrapped")) repairs.push(WRAPPED);
+    if (has("many-repairs"))
+      for (let i = 0; i < 40; i++)
+        repairs.push({ path: `sets.s${i}.has`, what: `wrapped a lone relation in a list at set ${i}` });
+    if (has("flash")) repairs.push(WORD);
+    if (has("lone-brain")) repairs.push(WIDER);
+    if (has("long-sentence"))
+      repairs.push({ ...WIDER, what: `${WIDER.what} ${"And more words. ".repeat(160)}` });
+    const d = has("two-never-meet")
+      ? diagnosis({ warnings: [EMPTIED_BY], funnel: FUNNEL, zero_rows: has("unnamed") ? null : NAMED })
+      : has("none-named")
+        ? diagnosis({ funnel: FUNNEL, zero_rows: NAMED })
+        : has("none-unnamed") || has("empty-list")
+          ? diagnosis({ funnel: FUNNEL })
+          : // the diagnosis carries the readings too, in the same words
+            diagnosis({ repairs: repairs.filter((r) => (r as { read?: unknown }).read) });
+    previews.set(document, has("empty-list") ? EMPTY : has("two-never-meet") || has("none-") ? ZERO : COUNT);
+    return { body: { document, hash: "h", diagnosis: d, repairs } };
+  }
+  if (p === "/api/ask/preview") return { body: previews.get(body.document_id ?? 0) ?? COUNT };
+  if (p === "/api/ask/diagnose")
+    return { body: diagnosis({ funnel: FUNNEL, zero_rows: body.document_id === 190 ? NAMED : null }) };
+  return null;
+});
+afterAll(() => engine.close());
+process.env.NILS_URL = engine.url;
+await probeEngineAuth(engine.url);
+for (const m of loadManifests(["./stations"]).values())
+  registerStation({
+    id: m.id,
+    version: "t",
+    grant: m.grant,
+    ceiling: m.ceiling,
+    content: m.content,
+    model: "m",
+  });
+
+type Output = Record<string, unknown>;
+/** One turn of a chat, with its tools. */
+function turnOf(id: string, message: string, subject = "anna@lab") {
+  const convo = conversationOf(id);
+  const turn = newTurn(id, message);
+  const run = async (tool: keyof typeof TOOLS, args: Record<string, unknown>): Promise<Output> => {
+    const r = await TOOLS[tool].run(args, {
+      conversation: id,
+      subject,
+      toolCallId: `call-${Math.random().toString(36).slice(2, 8)}`,
+      turn,
+      convo,
+      mounted: { tools: [], skills: [], detail: "sensitive" },
+      write: {
+        progress: () => {},
+        approval: () => {},
+        clarification: () => {},
+        plan: () => {},
+        memory: () => {},
+        chart: () => {},
+        file: () => {},
+      },
+    } as never);
+    return r.output as Output;
+  };
+  return { turn, convo, run, draft: (text: string) => run("query_draft", { text }) };
+}
+
+// ------------------------------------------------------------------ readings
+
+const WORD_SAID =
+  "The registry stores FLASH as technique = SPGRE: there is nothing to do, the stored document holds the stored word. Write SPGRE from now on.";
+const WIDER_FIRST = `The registry read body_part = brain, written alone, as the wider body_region = head, and the stored document holds that. It is the reading of the person's word unless their words ask for the fine value alone (how far the scan reaches, "the brain alone", "ending above the neck"). Only then draft the whole document again, once, with ${EXACT} at sets.eligible.where[1]. Otherwise keep the document. Say in the answer in one clause which was counted: head, or brain alone.`;
+const WIDER_AGAIN =
+  "The registry read body_part = brain, written alone, as the wider body_region = head again, as was said before in this turn: draft no more for it. Keep the document, and say in the answer in one clause which was counted: head.";
+const WIDER_HELD =
+  "the registry read brain written alone as the wider body_region = head, and document 102 counted that: say in one short clause which was counted, with the word head";
+
+describe("a value the registry stores under another word", () => {
+  it("is said with the registry's sentence, asks nothing of the model, and leaves the repairs as they were", async () => {
+    const t = turnOf("reads-word", "How many FLASH scans are there?");
+    const out = await t.draft("name: flash wrapped number 1\n");
+    expect(out.document).toBe(101);
+    expect(out.readings).toEqual([{ path: WORD.path, what: WORD.what }]);
+    expect(out.about_readings).toBe(WORD_SAID);
+    // the structural repair stays where it was, and the reading is not said twice
+    expect(out.repairs).toEqual([WRAPPED]);
+    // nothing is held, nothing is drafted again for it
+    expect(t.turn.widened).toEqual([]);
+    expect(t.turn.flawed).toEqual([]);
+    expect(t.turn.sentBack.size).toBe(0);
+    expect(widerSaidComplaint(t.turn, "31 scans are spoiled gradient echoes (document 101).")).toBeNull();
+  });
+});
+
+describe("a fine value written alone, read as its wider value", () => {
+  it("is said with the clause that keeps it alone, and the answer is held to say which was counted", async () => {
+    const t = turnOf("reads-wider", "How many 3D FLAIR scans are all brain?");
+    const out = await t.draft("name: lone-brain number 2\n");
+    expect(out.document).toBe(102);
+    expect(out.readings).toEqual([{ path: WIDER.path, what: WIDER.what }]);
+    expect(out.about_readings).toBe(WIDER_FIRST);
+    expect(out.repairs).toEqual([]);
+    // the document is right as it stands: it is no flawed one
+    expect(t.turn.flawed).toEqual([]);
+    expect(t.turn.widened).toEqual([
+      { document: 102, wrote: "brain", as_axis: "body_region", as_value: "head" },
+    ]);
+    // an answer that does not say which was counted is sent back before the turn settles
+    expect(widerSaidComplaint(t.turn, "31 scans are all brain (document 102).")).toBe(WIDER_HELD);
+    expect(
+      widerSaidComplaint(t.turn, "31 scans are of the head, brain or brain and neck (document 102)."),
+    ).toBeNull();
+    // the check before the turn settles carries it
+    t.turn.texts.push("31 scans are all brain (document 102).");
+    const c = { turn: t.turn, convo: t.convo, conversation: "reads-wider", validate: null };
+    expect(await complaintsOf(c)).toContain(WIDER_HELD);
+    t.turn.texts[0] = "31 scans of the head (document 102).";
+    expect((await complaintsOf(c)).join(" ")).not.toMatch(/the registry read/u);
+    // a turn that ended with a question is not held
+    t.turn.asked = true;
+    expect(widerSaidComplaint(t.turn, "Do you mean the brain alone? (document 102)")).toBeNull();
+  });
+
+  it("is offered one redraft a turn: the second time nothing more is drafted for it", async () => {
+    const t = turnOf("reads-wider-2", "How many scans are all brain, and how many of them are 3D?");
+    const said: unknown[] = [];
+    for (const n of [3, 4, 5]) said.push((await t.draft(`name: lone-brain number ${n}\n`)).about_readings);
+    expect(said).toEqual([WIDER_FIRST, WIDER_AGAIN, WIDER_AGAIN]);
+    expect(t.turn.sentBack.has("reading:wider")).toBe(true);
+    expect(t.turn.widened.map((w) => w.document)).toEqual([103, 104, 105]);
+    // each question the answer keeps is held to say it
+    expect(widerSaidComplaint(t.turn, "12 of them are 3D (document 105).")).toMatch(
+      /document 105 counted that/u,
+    );
+    // drafted again with the clause that keeps the fine value alone: the registry reads it as written, and the
+    // answer on that question is not held
+    const alone = await t.draft("name: brain kept alone number 6\n");
+    expect(alone.readings).toBeUndefined();
+    expect(alone.about_readings).toBeUndefined();
+    expect(widerSaidComplaint(t.turn, "9 scans end above the neck (document 106).")).toBeNull();
+  });
+
+  it("stands beside a stored word, each said once, and reads a value of two words in the answer", async () => {
+    const t = turnOf("reads-both", "How many FLASH scans are all brain?");
+    const out = await t.draft("name: flash lone-brain number 7\n");
+    expect(out.readings).toEqual([
+      { path: WORD.path, what: WORD.what },
+      { path: WIDER.path, what: WIDER.what },
+    ]);
+    expect(out.about_readings).toBe(`${WORD_SAID} ${WIDER_FIRST}`);
+    // a wider value of two words is found however the answer joins them
+    const turn = newTurn("reads-two-words", "How many?");
+    turn.drafted.push(7);
+    turn.widened.push({ document: 7, wrote: "a", as_axis: "body_region", as_value: "lower-limb" });
+    expect(widerSaidComplaint(turn, "40 scans of the lower limbs (document 7).")).toBeNull();
+    expect(widerSaidComplaint(turn, "40 scans of the limb (document 7).")).toMatch(
+      /with the word lower-limb$/u,
+    );
+  });
+
+  it("reaches the model whole where the repairs are cut short", async () => {
+    const t = turnOf("reads-long", "How many scans are all brain?");
+    const out = await t.draft("name: many-repairs long-sentence number 8\n");
+    // forty structural repairs are cut to their first ones
+    expect(JSON.stringify(out.repairs)).toMatch(/more items/u);
+    const said = out.readings as { path: string; what: string }[];
+    expect(said).toHaveLength(1);
+    expect(said[0].what).toHaveLength(
+      WIDER.what.length + 1 + "And more words. ".repeat(160).trimEnd().length,
+    );
+    expect(said[0].what.endsWith("And more words.")).toBe(true);
+    expect(out.about_readings).toBe(WIDER_FIRST);
+  });
+
+  it("reads the readings of the answer's repairs and of the diagnosis's, each once, and nothing else as one", () => {
+    expect(readingsOf([WRAPPED, WIDER], [WIDER, WORD])).toEqual([
+      { path: WIDER.path, what: WIDER.what, ...WIDER.read },
+      { path: WORD.path, what: WORD.what, ...WORD.read },
+    ]);
+    expect(readingsOf([WRAPPED], null, undefined, "x", [{ path: "p", what: "w", read: "wider" }])).toEqual(
+      [],
+    );
+    // a reading without what it read is none
+    expect(readingsOf([{ path: "p", what: "w", read: { kind: "wider", axis: "body_part" } }])).toEqual([]);
+    // a kind this assistant does not know is said as the registry says it, and asks nothing
+    const other = readingsOf([
+      { path: "p", what: "w.", read: { kind: "later", axis: "base", wrote: "a", as_value: "b" } },
+    ]);
+    const turn = newTurn("reads-other", "How many?");
+    expect(readingsNext(turn, 1, other)).toBe(
+      "The other readings are as the registry says them: the stored document holds what was read.",
+    );
+    expect(turn.widened).toEqual([]);
+    // a wider reading without its clause still says how the fine value is kept alone
+    const bare = readingsOf([{ ...WIDER, read: { ...WIDER.read, exact: undefined } }]);
+    expect(readingsNext(newTurn("reads-bare", "How many?"), 2, bare)).toContain(
+      "with the same clause with `exact: true` in its options at sets.eligible.where[1].",
+    );
+  });
+
+  it("is absent from a registry that sends none, whose answer reads as it did", async () => {
+    const t = turnOf("reads-none", "How many scans are there?");
+    const out = await t.draft("name: wrapped number 9\n");
+    expect(out.document).toBe(109);
+    expect(out.readings).toBeUndefined();
+    expect(out.about_readings).toBeUndefined();
+    expect(out.repairs).toEqual([WRAPPED]);
+    expect(out.emptied).toBeUndefined();
+    expect(Object.keys(out)).toEqual(["document", "diagnosis", "preview", "repairs"]);
+    expect(t.turn.widened).toEqual([]);
+    expect(widerSaidComplaint(t.turn, "31 scans (document 109).")).toBeNull();
+  });
+});
+
+// ------------------------------------------------------------------ a set emptied by two conditions
+
+const EMPTIED_FIRST =
+  "Do not answer from this count: emptied_by means a set keeps no row because two of its conditions, one of them perhaps inherited from a set it draws from, hold together on no scan. Unless the person's words put the condition the warning names on this very item, leave that clause out of this item's set: write the item as a set of its own that does not draw from the shared set, keeping the conditions that do apply to it, and draft the whole document again. Where the words do ask for both, none is the answer: keep the document, and say in the answer which two conditions never hold together.";
+const EMPTIED_AGAIN =
+  "The warning emptied_by is still there after another draft: draft no more for it. Answer that there is none, and say in one plain sentence which two conditions never hold together, as the warning names them.";
+const EMPTIED_HELD =
+  "document 120 was stored with the warning emptied_by: one of its sets keeps no row because two of its conditions never hold together. Unless the person's words put both on that item, leave out the clause the warning named (the item as a set of its own, with the conditions that do apply to it) and draft it again, then answer from the new count; where they do, say in the answer which two conditions never hold together";
+
+describe("the warning of a set emptied by two conditions that never hold together", () => {
+  it("reaches the model whole, sends it to draft again, and marks the document flawed", async () => {
+    const t = turnOf("emptied-1", "How many sessions hold the three, original only, and also the fourth?");
+    const out = await t.draft("name: two-never-meet number 20\n");
+    expect(out.document).toBe(120);
+    expect(out.warnings).toEqual([
+      { code: "emptied_by", path: EMPTIED_BY.path, message: EMPTIED_BY.message, fix: EMPTIED_BY.next },
+    ]);
+    expect(out.about_warnings).toBe(EMPTIED_FIRST);
+    expect(t.turn.flawed).toEqual([{ document: 120, code: "emptied_by" }]);
+    // the step that kept none is named, and what to do is said once, by the warning
+    expect(out.emptied).toEqual({
+      set: "swi",
+      step: "where provenance = reconstruction",
+      reached_it: { rows: 3600, subjects: 290 },
+      passed_it: 0,
+      registry: NAMED,
+      next: `The warning emptied_by names the two conditions that never hold together: do as about_warnings says. ${ZERO_GUARD}`,
+    });
+    // an answer that rests on it is sent back before the turn settles
+    expect(flawedComplaint(t.turn, "No session holds all four (document 120).")).toBe(EMPTIED_HELD);
+    // drafted again with the item as a set of its own: no warning, and the answer on the new question is not held
+    const mended = await t.draft("name: a set of its own number 21\n");
+    expect(mended.warnings).toBeUndefined();
+    expect(flawedComplaint(t.turn, "31 sessions hold all four (document 121).")).toBeNull();
+  });
+
+  it("is sent back once a turn, however many drafts carry it: nothing loops", async () => {
+    const t = turnOf("emptied-2", "How many reconstructions are original acquisitions?");
+    const said: unknown[] = [];
+    for (const n of [22, 23, 24])
+      said.push((await t.draft(`name: two-never-meet number ${n}\n`)).about_warnings);
+    expect(said).toEqual([EMPTIED_FIRST, EMPTIED_AGAIN, EMPTIED_AGAIN]);
+    // the words ask for both and the warning came again: the check holds nothing, so the turn settles
+    expect(flawedComplaint(t.turn, "None (document 124).")).toBeNull();
+    // it is no warning that is only read
+    expect(warningsNext(newTurn("emptied-3", "How many?"), 1, warningsOf({ warnings: [EMPTIED_BY] }))).toBe(
+      EMPTIED_FIRST,
+    );
+  });
+
+  it("stands beside the other warnings, each said once", () => {
+    const t = newTurn("emptied-4", "How many?");
+    const narrow = { code: "narrow_value", path: "sets.a.where[0]", message: "m", next: "n" };
+    const reversed = { code: "reversed_dates", path: "sets.b.where[0]", message: "m", next: "n" };
+    const said = warningsNext(t, 30, warningsOf({ warnings: [narrow, EMPTIED_BY, reversed] }));
+    expect(said).toMatch(/^Do not answer from this count: reversed_dates means /u);
+    expect(said).toContain(EMPTIED_FIRST);
+    expect(said).toMatch(/narrow_value means /u);
+    expect(said).not.toMatch(/Read the other warnings/u);
+    expect(t.flawed.map((f) => f.code)).toEqual(["reversed_dates", "emptied_by", "narrow_value"]);
+    t.drafted.push(30);
+    expect(flawedComplaint(t, "None (document 30).")).toMatch(
+      /warning reversed_dates, which means its count is not what was asked: .*; document 30 was stored with the warning emptied_by: .*; document 30 was stored with the warning narrow_value: /u,
+    );
+  });
+});
+
+// ------------------------------------------------------------------ an answer of none
+
+const UNNAMED = `The answer is none, and the registry named no step that kept none. Read in the diagnosis which step went to 0. When the person's words ask for that condition as it is written, none is the answer: say what was counted, and no reason of your own. When they do not (a name or a value spelled otherwise, a condition the words put on another item), change that step and no other, and draft again. ${ZERO_GUARD}`;
+
+describe("a count of 0 is none as an empty list is", () => {
+  it("is told as never explained and never probed, with the step where the registry names it", async () => {
+    expect(ZERO_GUARD).toBe(
+      "Give the person no reason for the zero that the registry did not name, and do not probe with further documents that carry the same conditions.",
+    );
+    const t = turnOf("none-1", "How many sessions hold all four?");
+    const named = (await t.draft("name: none-named number 40\n")).emptied as Record<string, unknown>;
+    expect(named).toMatchObject({
+      set: "swi",
+      step: "where provenance = reconstruction",
+      reached_it: { rows: 3600, subjects: 290 },
+      passed_it: 0,
+      registry: NAMED,
+    });
+    expect(String(named.next)).toMatch(/^The answer has no rows because of this one step\./u);
+    expect(String(named.next).endsWith(ZERO_GUARD)).toBe(true);
+  });
+
+  it("is told so where the registry names no step: a count of 0, and an empty list", async () => {
+    const t = turnOf("none-2", "How many sessions hold all four?");
+    const count = await t.draft("name: none-unnamed number 41\n");
+    expect(count.preview).toMatchObject({ registry_data: { level: "count", rows: [[0, 0]] } });
+    expect(count.emptied).toEqual({ registry: "no step named", next: UNNAMED });
+    const list = await t.draft("name: empty-list number 42\n");
+    expect(list.preview).toMatchObject({ registry_data: { level: "record", rows: [] } });
+    expect(list.emptied).toEqual({ registry: "no step named", next: UNNAMED });
+    // the warning without the registry's step: the guard, and what to do said once
+    const warned = await t.draft("name: two-never-meet unnamed number 43\n");
+    expect(warned.emptied).toEqual({
+      registry: "no step named",
+      next: `The warning emptied_by names the two conditions that never hold together: do as about_warnings says. ${ZERO_GUARD}`,
+    });
+    // a stored question tried again says the same, named or not
+    const tried = await t.run("query_run_readonly", { what: "document", document: 141 });
+    expect(tried.emptied).toEqual({ registry: "no step named", next: UNNAMED });
+    previews.set(190, ZERO);
+    const again = await t.run("query_run_readonly", { what: "document", document: 190 });
+    expect(again.emptied).toMatchObject({ set: "swi", registry: NAMED });
+    // and an answer with rows says nothing
+    expect((await t.draft("name: plain number 44\n")).emptied).toBeUndefined();
+    previews.set(191, COUNT);
+    expect((await t.run("query_run_readonly", { what: "document", document: 191 })).emptied).toBeUndefined();
+  });
+
+  it("reads none from a preview: a count's one row of zeros, a list with no row, never a list held back", () => {
+    expect(answersNone(ZERO)).toBe(true);
+    expect(answersNone(EMPTY)).toBe(true);
+    expect(answersNone(COUNT)).toBe(false);
+    // rows of none over some subjects is still none; a count with no column named rows is read by every number
+    expect(answersNone({ level: "count", columns: ["rows", "subjects"], rows: [[0, 3]] })).toBe(true);
+    expect(answersNone({ level: "count", columns: ["n"], rows: [[0]] })).toBe(true);
+    expect(answersNone({ level: "count", columns: ["n", "m"], rows: [[0, 2]] })).toBe(false);
+    // a count held back is not known, and is no zero
+    expect(answersNone({ level: "count", columns: ["rows", "subjects"], rows: [[null, null]] })).toBe(false);
+    // a row of zeros in a list is a row
+    expect(answersNone({ level: "aggregate", columns: ["n_scans"], rows: [[0]] })).toBe(false);
+    // a list held back whole is not empty
+    expect(
+      answersNone({
+        level: "record",
+        columns: ["subject.code"],
+        rows: [],
+        held_back: [{ column: "subject.code", why: "a list of fewer than 5 subjects" }],
+      }),
+    ).toBe(false);
+    expect(answersNone(null)).toBe(false);
+    expect(answersNone({ level: "count" })).toBe(false);
+    // without a preview of none and without the registry's step there is nothing to say
+    expect(emptiedOf({ zero_rows: null, funnel: FUNNEL })).toBeNull();
+    expect(emptiedOf(null, true)).toEqual({ registry: "no step named", next: UNNAMED });
+  });
+});
+
+// ------------------------------------------------------------------ the catalog
+
+describe("a fine value the registry reads as its wider one when written alone", () => {
+  const BRAIN =
+    'the brain, the stack ending at or above C2. With brain-neck it is the fine split of the head (body_region head) by how far down the stack reaches; "a brain scan" in ordinary words is body_region head, not this value alone';
+  const part = (c: Catalog) => c.axes?.find((a) => a.name === "body_part");
+
+  it("says so on its line of the summary, in a few words, and the summary grows by little", () => {
+    const lines = renderCatalog(CATALOG).split("\n");
+    expect(lines).toContain(
+      `  - brain (within body_region head; alone read as body_region = head, exact: true keeps it): ${BRAIN}`,
+    );
+    // no other line changes
+    const before = renderCatalog(BEFORE).split("\n");
+    expect(lines.filter((l) => !before.includes(l))).toHaveLength(1);
+    expect(lines).toHaveLength(before.length);
+    // on the fixture: 56 characters, in the summary and in the facts that carry it
+    expect(renderCatalog(CATALOG).length - renderCatalog(BEFORE).length).toBe(56);
+    expect(factsSummary(renderCatalog(CATALOG)).length - factsSummary(renderCatalog(BEFORE)).length).toBe(56);
+    // a value with no description gets a line for it
+    expect(
+      renderAxis({
+        name: "body_part",
+        values: [{ id: "knee", read_as: { axis: "body_region", value: "leg" } }],
+      }),
+    ).toEqual(["- body_part: knee", "  - knee (alone read as body_region = leg, exact: true keeps it)"]);
+    // a reading that names no value is none
+    expect(
+      renderAxis({ name: "body_part", values: [{ id: "knee", read_as: { axis: "body_region" } as never }] }),
+    ).toEqual(["- body_part: knee"]);
+  });
+
+  it("says so in the search, with the clause that keeps the value alone", async () => {
+    const axis = part(CATALOG);
+    const brain = axis?.values.find((v) => v.id === "brain");
+    if (!axis || !brain) throw new Error("no brain in the fixture");
+    const line = `scan sorting body_part = brain (a fine value within body_region = head, the wider choice, which covers brain, brain-neck; written alone it is read as body_region = head; ${EXACT} keeps it alone): ${BRAIN}`;
+    expect(sortingLine(axis, brain, CATALOG.axes)).toBe(line);
+    expect(searchCatalog(CATALOG, "brain")).toContain(line);
+    expect(axisAbout(axis, CATALOG.axes ?? [])).toContain(line);
+    // the value beside it is not read wider, and says nothing of it
+    expect(searchCatalog(CATALOG, "brain").filter((l) => l.includes("written alone"))).toHaveLength(1);
+    // a value told of by its reading alone is told of in a lookup of its axis
+    const knee = {
+      name: "body_part",
+      values: [{ id: "knee", read_as: { axis: "body_region", value: "leg" } }],
+    };
+    expect(axisAbout(knee, [knee])).toEqual([
+      'scan sorting body_part = knee (written alone it is read as body_region = leg; ["=", {exact: true}, ["axis", {}, "body_part"], "knee"] keeps it alone)',
+    ]);
+    // through the tool, on the registry's catalog
+    const t = turnOf("reads-search", "what is a brain scan?");
+    const found = (await t.run("registry_search", { words: "brain" })) as { registry_data: string[] };
+    expect(found.registry_data).toContain(line);
+  });
+
+  it("reads as before on a catalog that says none", () => {
+    const axis = part(BEFORE);
+    const brain = axis?.values.find((v) => v.id === "brain");
+    if (!axis || !brain) throw new Error("no brain in the fixture");
+    expect(renderCatalog(BEFORE)).toContain(`  - brain (within body_region head): ${BRAIN}`);
+    expect(sortingLine(axis, brain, BEFORE.axes)).toBe(
+      `scan sorting body_part = brain (a fine value within body_region = head, the wider choice, which covers brain, brain-neck): ${BRAIN}`,
+    );
+    expect(renderCatalog(BEFORE)).not.toMatch(/exact: true/u);
+  });
+
+  it("reads as before through the tool, on a registry whose catalog says none", async () => {
+    reads = false;
+    forgetPrelude();
+    const t = turnOf("reads-search-before", "what is a brain scan?");
+    const found = (await t.run("registry_search", { words: "brain" })) as { registry_data: string[] };
+    expect(found.registry_data.some((l) => l.startsWith("scan sorting body_part = brain ("))).toBe(true);
+    expect(found.registry_data.some((l) => /written alone|exact: true/u.test(l))).toBe(false);
+    reads = true;
+    forgetPrelude();
+  });
+});
+
+// ------------------------------------------------------------------ the skill
+
+describe("the find skill, on what the registry reads", () => {
+  const find = loadSkills(["./stations"], ["find-data"]).get("find-data");
+  if (!find) throw new Error("no find-data");
+  const paragraph = (start: string): string => find.body.split("\n\n").find((x) => x.startsWith(start)) ?? "";
+  const bullet = (start: string): string => find.body.split("\n").find((x) => x.startsWith(start)) ?? "";
+
+  it("says a word that is a value's name is not that value, and how the fine value alone is written", () => {
+    const region = paragraph("**An anatomy word**");
+    expect(region).toMatch(
+      /A word that is also a value's name is not that value: the value's meaning in the facts decides, never the name\./u,
+    );
+    expect(region).toMatch(
+      /The registry reads a lone `body_part = brain` as the region and says so \(`readings`\)/u,
+    );
+    expect(region).toMatch(
+      /only when the words ask for that reach \(\*\*the brain alone\*\*\) is the fine value written alone, `\["=", \{exact: true\}, \["axis", \{\}, "body_part"\], "brain"\]`\./u,
+    );
+    expect(region.split(/\s+/u).length).toBeLessThan(150);
+    expect(region).not.toMatch(/\d{2,}/u);
+  });
+
+  it("writes a condition on the items the words put it on, and gives an added item a set of its own", () => {
+    const only = bullet("- **Only what the words ask**");
+    expect(only).toMatch(
+      /A condition the words put on some items is written on those items' sets, never in a set every item draws from\./u,
+    );
+    expect(only).toMatch(
+      /An item the words add with values of its own gets a set of its own, with only the conditions said of it or of everything: a reconstruction is never an original acquisition\./u,
+    );
+    expect(only.split(/\s+/u).length).toBeLessThan(120);
+  });
+
+  it("doubts a zero like a small count, and never explains it", () => {
+    const doubt = bullet("- A count **far smaller**");
+    expect(doubt).toMatch(/A zero is doubted the same way, never explained/u);
+    expect(doubt).toMatch(/the warning `emptied_by` names two conditions that never hold together/u);
+    expect(doubt.split(/\s+/u).length).toBeLessThan(130);
+  });
+});
