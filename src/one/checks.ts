@@ -21,7 +21,7 @@ import {
   slowDocument,
   type TurnState,
 } from "./state.ts";
-import { alikePairs, NARROW_WARNING } from "./tools.ts";
+import { alikePairs, EMPTIED_WARNING, NARROW_WARNING } from "./tools.ts";
 import { unplainWords } from "./words.ts";
 
 const SQL =
@@ -259,8 +259,9 @@ export function cohortSaidComplaint(t: TurnState, answer: string): string | null
 /**
  * What is wrong with an answer that rests on a question the registry warned about: its dates the wrong way round
  * (`reversed_dates`) or a sequence read after its rows were cut (`sequence_inherited`), which mean the count is not
- * what was asked, or a filter narrower than the person's word (`narrow_value`), whose count is right only where the
- * words ask for the fine value alone. Null when the question the answer keeps carries no such warning, or when the
+ * what was asked, a filter narrower than the person's word (`narrow_value`), whose count is right only where the
+ * words ask for the fine value alone, or a set emptied by two conditions that never hold together (`emptied_by`),
+ * whose none is the answer only where the words put both on that item. Null when the question the answer keeps carries no such warning, or when the
  * model drafted again and the warning came a second time: then the tool told it to answer and say so, and nothing
  * loops. The turn is sent back by its checks once at most, so this complaint is made once.
  */
@@ -275,11 +276,15 @@ export function flawedComplaint(t: TurnState, answer: string): string | null {
   const narrow = codes.includes(NARROW_WARNING)
     ? `document ${kept} was stored with the warning ${NARROW_WARNING}: its filter names one fine value and kept a small share, where the wider value the warning names holds most of the rest. Unless the person's words ask for that one value alone, write the clause the warning's fix gave and draft it again, then answer from the new count; where they do, say in the answer which value was counted and that the wider one holds more`
     : null;
-  const wrong = codes.filter((c) => c !== NARROW_WARNING);
+  // a set emptied by two conditions that never hold together: none only where the words put both on that item
+  const emptied = codes.includes(EMPTIED_WARNING)
+    ? `document ${kept} was stored with the warning ${EMPTIED_WARNING}: one of its sets keeps no row because two of its conditions never hold together. Unless the person's words put both on that item, leave out the clause the warning named (the item as a set of its own, with the conditions that do apply to it) and draft it again, then answer from the new count; where they do, say in the answer which two conditions never hold together`
+    : null;
+  const wrong = codes.filter((c) => c !== NARROW_WARNING && c !== EMPTIED_WARNING);
   const count = wrong.length
     ? `document ${kept} was stored with the warning ${wrong.join(" and ")}, which means its count is not what was asked: mend the document as the warning's fix said and draft it again, then answer from the new count`
     : null;
-  return [count, narrow].filter(Boolean).join("; ");
+  return [count, emptied, narrow].filter(Boolean).join("; ");
 }
 
 /**

@@ -1149,8 +1149,19 @@ export const COUNT_WARNINGS: Record<string, string> = {
 export const NARROW_WARNING = "narrow_value";
 const NARROW_MEANS =
   "a filter names one fine value and kept a small share of the rows, while the values beside it under the same wider value hold most of the rest, so the filter is most likely narrower than the person's word";
+/**
+ * The warning that a set keeps no row because two of its conditions hold together on no scan, one of them perhaps
+ * inherited from a set it draws from: "original acquisitions only" in a shared set, and an item drawn from it that is
+ * a reconstruction by its own values. Its path names the clause to leave out, its message both clauses and how many
+ * rows the set holds without it. The count of 0 is the document's and most likely not what was asked, so the model
+ * drafts again with the item as a set of its own, unless the words put both conditions on that item.
+ */
+export const EMPTIED_WARNING = "emptied_by";
+const EMPTIED_MEANS =
+  "a set keeps no row because two of its conditions, one of them perhaps inherited from a set it draws from, hold together on no scan";
 /** The warnings that send the model to draft again, once a turn each. */
-const redrafts = (code: string): boolean => code in COUNT_WARNINGS || code === NARROW_WARNING;
+const redrafts = (code: string): boolean =>
+  code in COUNT_WARNINGS || code === NARROW_WARNING || code === EMPTIED_WARNING;
 /** The warnings that are advice: the count stands as the document says it. */
 const ADVICE_WARNINGS = new Set(["sequence_before_where"]);
 /** A warning that says nothing of the count: which sets a release could take. */
@@ -1191,6 +1202,10 @@ export function warningsOf(diagnosis: unknown): DraftIssue[] {
  * once a turn, however many clauses or documents carry it, and the second time the answer says which value was
  * counted. It differs in one thing: the count is right where the words ask for the fine value alone, so the model
  * is told to keep the document then and say so.
+ *
+ * A set emptied by two conditions that never hold together (`emptied_by`) goes the same way, once a turn: the
+ * clause the warning names is left out of that item's set, unless the words put both conditions on the item, and
+ * then none is the answer and it says which two never hold together.
  */
 export function warningsNext(
   turn: Pick<TurnState, "flawed" | "sentBack">,
@@ -1212,6 +1227,16 @@ export function warningsNext(
     out.push(
       `The warning ${wrong.join(" and ")} is still there after another draft: answer with what the question counted, and say in one plain sentence that the count may not be what was asked, and why.`,
     );
+  if (warned.some((w) => w.code === EMPTIED_WARNING)) {
+    const again = turn.sentBack.has(`warning:${EMPTIED_WARNING}`);
+    turn.flawed.push({ document, code: EMPTIED_WARNING });
+    turn.sentBack.add(`warning:${EMPTIED_WARNING}`);
+    out.push(
+      again
+        ? `The warning ${EMPTIED_WARNING} is still there after another draft: draft no more for it. Answer that there is none, and say in one plain sentence which two conditions never hold together, as the warning names them.`
+        : `Do not answer from this count: ${EMPTIED_WARNING} means ${EMPTIED_MEANS}. Unless the person's words put the condition the warning names on this very item, leave that clause out of this item's set: write the item as a set of its own that does not draw from the shared set, keeping the conditions that do apply to it, and draft the whole document again. Where the words do ask for both, none is the answer: keep the document, and say in the answer which two conditions never hold together.`,
+    );
+  }
   if (warned.some((w) => w.code === NARROW_WARNING)) {
     const again = turn.sentBack.has(`warning:${NARROW_WARNING}`);
     turn.flawed.push({ document, code: NARROW_WARNING });
@@ -1233,22 +1258,58 @@ export function warningsNext(
 }
 
 /**
- * Where an answer of no rows went to nothing (2026-11-13): the step of the funnel that kept none, with what
+ * Whether a preview answers none: a list with no row, or a count whose one row holds 0 rows. A count's preview is
+ * one row of numbers, so nothing keyed on the number of rows sees its zero. A list held back whole is not none.
+ */
+export function answersNone(preview: unknown): boolean {
+  if (!preview || typeof preview !== "object" || Array.isArray(preview)) return false;
+  if (heldListOf(preview) !== null) return false;
+  const b = preview as { level?: unknown; columns?: unknown; rows?: unknown };
+  if (!Array.isArray(b.rows)) return false;
+  if (b.rows.length === 0) return true;
+  if (b.level !== "count") return false;
+  const row = b.rows[0];
+  if (!Array.isArray(row)) return false;
+  const names = (Array.isArray(b.columns) ? b.columns : []).map((c) =>
+    typeof c === "string" ? c : String((c as { name?: unknown } | null)?.name ?? ""),
+  );
+  const at = names.indexOf("rows");
+  if (at >= 0) return row[at] === 0;
+  const counts = row.filter((x) => typeof x === "number");
+  return counts.length > 0 && counts.length === row.length && counts.every((x) => x === 0);
+}
+
+/** What the model is told of every answer of none: no reason of its own, and no probing with the same conditions. */
+export const ZERO_GUARD =
+  "Give the person no reason for the zero that the registry did not name, and do not probe with further documents that carry the same conditions.";
+
+/**
+ * Where an answer of none went to nothing (2026-11-13): the step of the funnel that kept none, with what
  * reached it, from the registry's own `zero_rows` and its funnel; null for an answer with rows. Read from the
  * whole diagnosis: the copy the model reads is shortened, and a funnel of more than about two dozen stages loses
  * its last ones there.
+ *
+ * A count of 0 is none as an empty list is (`none`, from the preview): a registry that names no step for it
+ * (`zero_rows` null) still gets the model told that the zero is not explained and not probed. A chat once told a
+ * person that no scan carried a value at all, from a probe that held the same wrong condition as the question.
  */
-export function emptiedOf(diagnosis: unknown): Record<string, JsonValue> | null {
-  if (!diagnosis || typeof diagnosis !== "object" || Array.isArray(diagnosis)) return null;
-  const d = diagnosis as Record<string, unknown>;
+export function emptiedOf(diagnosis: unknown, none = false): Record<string, JsonValue> | null {
+  const d = (
+    diagnosis && typeof diagnosis === "object" && !Array.isArray(diagnosis) ? diagnosis : {}
+  ) as Record<string, unknown>;
   const why = str(d.zero_rows);
-  if (!why) return null;
+  if (!why)
+    return none
+      ? {
+          registry: "no step named",
+          next: `The answer is none, and the registry named no step that kept none. Read in the diagnosis which step went to 0. When the person's words ask for that condition as it is written, none is the answer: say what was counted, and no reason of your own. When they do not (a name or a value spelled otherwise, a condition the words put on another item), change that step and no other, and draft again. ${ZERO_GUARD}`,
+        }
+      : null;
   const funnel = (Array.isArray(d.funnel) ? d.funnel : []).filter(
     (x): x is Record<string, unknown> => Boolean(x) && typeof x === "object" && !Array.isArray(x),
   );
   const at = funnel.findIndex((x) => x.rows === 0 && x.subjects === 0);
-  const next =
-    "The answer has no rows because of this one step. When the person's words ask for that condition as it is written, none is the answer: say which condition left none, and how many reached it. When they do not (a name or a value spelled otherwise, a field read on the wrong set, a value missing on both sides of an `=`, which never compares as equal), change that step and no other, and draft again.";
+  const next = `The answer has no rows because of this one step. When the person's words ask for that condition as it is written, none is the answer: say which condition left none, and how many reached it. When they do not (a name or a value spelled otherwise, a field read on the wrong set, a value missing on both sides of an \`=\`, which never compares as equal), change that step and no other, and draft again. ${ZERO_GUARD}`;
   if (at < 0) return { registry: why, next };
   const stage = funnel[at] as Record<string, unknown>;
   const before = at > 0 && funnel[at - 1]?.set === stage.set ? funnel[at - 1] : null;
@@ -1264,6 +1325,21 @@ export function emptiedOf(diagnosis: unknown): Record<string, JsonValue> | null 
     passed_it: 0,
     registry: why,
     next,
+  };
+}
+
+/**
+ * The same, where the registry also warned that two conditions emptied a set (`emptied_by`): what to do is said
+ * once, by the warning, and the step's own way on is left out so the two do not pull apart.
+ */
+function emptiedBeside(
+  emptied: Record<string, JsonValue> | null,
+  warned: readonly DraftIssue[],
+): Record<string, JsonValue> | null {
+  if (!emptied || !warned.some((w) => w.code === EMPTIED_WARNING)) return emptied;
+  return {
+    ...emptied,
+    next: `The warning ${EMPTIED_WARNING} names the two conditions that never hold together: do as about_warnings says. ${ZERO_GUARD}`,
   };
 }
 
@@ -1516,7 +1592,7 @@ const registryDescribe: OneTool = {
 const queryDraft: OneTool = {
   name: "query_draft",
   description:
-    "Store a whole question of the registry written as a YAML document (the find-data skill says how). It is repaired where it can be and stored when it validates; the answer carries the stored `document` id, its diagnosis (what each set kept) and a preview (the count, or the first rows). A refused draft lists every issue with its path: fix them all in one draft; one that could not be read says which part to write again. An answer of no rows names the step that kept none (`emptied`). A question that is valid but too slow for the chat is answered as `slow` with its `document`: never draft it again; it runs as a job (propose_change, kind job_plan).",
+    "Store a whole question of the registry written as a YAML document (the find-data skill says how). It is repaired where it can be and stored when it validates; the answer carries the stored `document` id, its diagnosis (what each set kept) and a preview (the count, or the first rows). A refused draft lists every issue with its path: fix them all in one draft; one that could not be read says which part to write again. An answer of no rows, or a count of 0, names the step that kept none (`emptied`). A question that is valid but too slow for the chat is answered as `slow` with its `document`: never draft it again; it runs as a job (propose_change, kind job_plan).",
   input: v.object({ text: v.string() }),
   salient: ["text"],
   step: "Writing the query",
@@ -1612,12 +1688,17 @@ const queryDraft: OneTool = {
       previewed.kind === "ok" && /^\s*measures\s*:/mu.test(String(args.text))
         ? await measuresOf(ctx, document)
         : null;
-    const emptied = emptiedOf(body.diagnosis);
     noteCounted(ctx, document, cut, previewed.kind === "ok");
     // the registry's warnings, whole and beside the diagnosis, which is cut short for a long funnel; one that says
     // the count is not what was asked sends the model to draft again, once a turn
     const warned = warningsOf(body.diagnosis);
     const about = warned.length ? warningsNext(ctx.turn, document, warned) : null;
+    // an answer of none, a count of 0 as an empty list: the step that kept none where the registry names it, and
+    // in every case that the zero is neither explained nor probed
+    const emptied = emptiedBeside(
+      emptiedOf(body.diagnosis, previewed.kind === "ok" && answersNone(previewed.body)),
+      warned,
+    );
     return {
       output: {
         document,
@@ -2264,7 +2345,8 @@ const queryRunReadonly: OneTool = {
         : timeoutOf(d)
           ? { parts: [...PARTS_COUNTED], budget_ms: null }
           : null;
-    const emptied = d.kind === "ok" ? emptiedOf(d.body) : null;
+    // a count of 0 is none as an empty list is, whether or not the registry named the step
+    const emptied = d.kind === "ok" ? emptiedOf(d.body, p.kind === "ok" && answersNone(p.body)) : null;
     if (d.kind === "ok" || cut) noteCounted(ctx, document, cut, p.kind === "ok");
     return {
       output: {
