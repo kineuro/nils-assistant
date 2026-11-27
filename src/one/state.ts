@@ -77,6 +77,11 @@ export interface TurnState {
    * the model drafts again once for each kind, and the answer never rests on one unasked.
    */
   flawed: { document: number; code: string }[];
+  /**
+   * The questions stored this turn in which the registry read a fine value written alone as its wider value (a
+   * lone `body_part = brain` as `body_region = head`): the answer says in a clause which was counted.
+   */
+  widened: { document: number; wrote: string; as_axis: string; as_value: string }[];
   /** The spellings of a device's name (a maker, a model, a station, a site) the stored questions compare with: the answer names them. */
   spellings: Map<number, string[]>;
   /** What the turn's analysis handed the person from its workspace's /out: charts and files, and what was seen. */
@@ -184,6 +189,7 @@ export function newTurn(conversation: string, message: string, now = Date.now())
     readings: [],
     sentBack: new Set(),
     flawed: [],
+    widened: [],
     spellings: new Map(),
     outputs: { charts: [], files: [], seen: new Map() },
     shaped: [],

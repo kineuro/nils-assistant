@@ -1258,6 +1258,134 @@ export function warningsNext(
 }
 
 /**
+ * A reading: a value of a draft that the registry read otherwise than it was written, and rewrote in the stored
+ * document. `word`: a value named by an earlier or a maker's word, rewritten to the one stored word. `wider`: a
+ * fine value the pack declares as read as its wider value when written alone (a lone `body_part = brain` as
+ * `body_region = head`), with the clause that keeps the fine value alone (`exact`).
+ */
+export interface RegistryReading {
+  path: string;
+  /** The registry's own sentence, whole. */
+  what: string;
+  kind: string;
+  axis: string;
+  wrote: string;
+  as_axis: string;
+  as_value: string;
+  exact?: string;
+}
+
+/** The most readings of one draft the model is told of one by one; a document seldom holds more than two. */
+const READINGS_SAID = 12;
+
+/**
+ * The readings among the repairs of a draft's answer and of its diagnosis (each list may carry them), each once.
+ * A repair without `read` is a structural one and no reading; a registry that sends none answers an empty list.
+ */
+export function readingsOf(...lists: unknown[]): RegistryReading[] {
+  const out = new Map<string, RegistryReading>();
+  for (const list of lists)
+    for (const raw of Array.isArray(list) ? list : []) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const r = raw as Record<string, unknown>;
+      const read = r.read;
+      if (!read || typeof read !== "object" || Array.isArray(read)) continue;
+      const x = read as Record<string, unknown>;
+      const [kind, wrote, as_value] = [str(x.kind), str(x.wrote), str(x.as_value)];
+      if (!kind || !wrote || !as_value) continue;
+      const axis = str(x.axis) ?? "";
+      const exact = str(x.exact);
+      const one: RegistryReading = {
+        path: str(r.path) ?? "",
+        what: str(r.what) ?? "",
+        kind,
+        axis,
+        wrote,
+        as_axis: str(x.as_axis) ?? axis,
+        as_value,
+        ...(exact ? { exact } : {}),
+      };
+      out.set(`${one.path}|${one.kind}|${one.axis}|${one.wrote}`, one);
+    }
+  return [...out.values()];
+}
+
+/** The repairs of a draft's answer that are no readings: the structural ones, as the model read them before. */
+function repairsOnly(repairs: unknown): unknown {
+  if (!Array.isArray(repairs)) return repairs;
+  const kept = repairs.filter(
+    (r) => !(r && typeof r === "object" && !Array.isArray(r) && (r as Record<string, unknown>).read),
+  );
+  return kept.length === repairs.length ? repairs : kept;
+}
+
+/** The readings as the model reads them beside the diagnosis: each with its path and the registry's sentence, whole. */
+function readingsSaid(reads: readonly RegistryReading[]): JsonValue {
+  const said: JsonValue[] = reads.slice(0, READINGS_SAID).map((r) => ({
+    path: r.path,
+    what: r.what || `${axisValue(r.axis, r.wrote)} was read as ${axisValue(r.as_axis, r.as_value)}`,
+  }));
+  if (reads.length > READINGS_SAID) said.push(`and ${reads.length - READINGS_SAID} more of the same kinds`);
+  return said;
+}
+
+const axisValue = (axis: string, value: string): string => (axis ? `${axis} = ${value}` : value);
+const listedAnd = (xs: readonly string[]): string =>
+  xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`;
+
+/**
+ * What the model does with the readings of a stored draft. A value stored under another word (`word`): nothing,
+ * the stored document holds the stored word, and the model writes that word from now on. A fine value read as its
+ * wider value (`wider`): that is the reading of the person's word unless their words ask for the fine value alone,
+ * and only then the model drafts again, once a turn, with the clause that keeps it alone (`exact`); otherwise the
+ * document stands. Either way the answer says in a clause which was counted, which the check before the turn
+ * settles holds it to (`widerSaidComplaint`). The second time such a reading comes in a turn nothing more is drafted
+ * for it, so the turn cannot loop.
+ */
+export function readingsNext(
+  turn: Pick<TurnState, "widened" | "sentBack">,
+  document: number,
+  reads: readonly RegistryReading[],
+): string {
+  const out: string[] = [];
+  const word = reads.filter((r) => r.kind === "word");
+  if (word.length)
+    out.push(
+      `The registry stores ${listedAnd(word.map((r) => `${r.wrote} as ${axisValue(r.as_axis, r.as_value)}`))}: there is nothing to do, the stored document holds the stored word. Write ${listedAnd([...new Set(word.map((r) => r.as_value))])} from now on.`,
+    );
+  const wider = reads.filter((r) => r.kind === "wider");
+  if (wider.length) {
+    const again = turn.sentBack.has("reading:wider");
+    turn.sentBack.add("reading:wider");
+    for (const r of wider)
+      if (
+        !turn.widened.some((w) => w.document === document && w.wrote === r.wrote && w.as_value === r.as_value)
+      )
+        turn.widened.push({ document, wrote: r.wrote, as_axis: r.as_axis, as_value: r.as_value });
+    const read = listedAnd(
+      wider.map(
+        (r) =>
+          `${axisValue(r.axis, r.wrote)}, written alone, as the wider ${axisValue(r.as_axis, r.as_value)}`,
+      ),
+    );
+    const counted = listedAnd([...new Set(wider.map((r) => r.as_value))]);
+    const alone = listedAnd([...new Set(wider.map((r) => r.wrote))]);
+    const exact = listedAnd(
+      wider.map((r) => `${r.exact ?? "the same clause with `exact: true` in its options"} at ${r.path}`),
+    );
+    out.push(
+      again
+        ? `The registry read ${read} again, as was said before in this turn: draft no more for it. Keep the document, and say in the answer in one clause which was counted: ${counted}.`
+        : `The registry read ${read}, and the stored document holds that. It is the reading of the person's word unless their words ask for the fine value alone (how far the scan reaches, "the brain alone", "ending above the neck"). Only then draft the whole document again, once, with ${exact}. Otherwise keep the document. Say in the answer in one clause which was counted: ${counted}, or ${alone} alone.`,
+    );
+  }
+  const other = reads.filter((r) => r.kind !== "word" && r.kind !== "wider");
+  if (other.length)
+    out.push("The other readings are as the registry says them: the stored document holds what was read.");
+  return out.join(" ");
+}
+
+/**
  * Whether a preview answers none: a list with no row, or a count whose one row holds 0 rows. A count's preview is
  * one row of numbers, so nothing keyed on the number of rows sees its zero. A list held back whole is not none.
  */
@@ -1592,7 +1720,7 @@ const registryDescribe: OneTool = {
 const queryDraft: OneTool = {
   name: "query_draft",
   description:
-    "Store a whole question of the registry written as a YAML document (the find-data skill says how). It is repaired where it can be and stored when it validates; the answer carries the stored `document` id, its diagnosis (what each set kept) and a preview (the count, or the first rows). A refused draft lists every issue with its path: fix them all in one draft; one that could not be read says which part to write again. An answer of no rows, or a count of 0, names the step that kept none (`emptied`). A question that is valid but too slow for the chat is answered as `slow` with its `document`: never draft it again; it runs as a job (propose_change, kind job_plan).",
+    "Store a whole question of the registry written as a YAML document (the find-data skill says how). It is repaired where it can be and stored when it validates; the answer carries the stored `document` id, its diagnosis (what each set kept) and a preview (the count, or the first rows). A refused draft lists every issue with its path: fix them all in one draft; one that could not be read says which part to write again. An answer of no rows, or a count of 0, names the step that kept none (`emptied`); a value the registry read otherwise than it was written is said in `readings`. A question that is valid but too slow for the chat is answered as `slow` with its `document`: never draft it again; it runs as a job (propose_change, kind job_plan).",
   input: v.object({ text: v.string() }),
   salient: ["text"],
   step: "Writing the query",
@@ -1699,6 +1827,10 @@ const queryDraft: OneTool = {
       emptiedOf(body.diagnosis, previewed.kind === "ok" && answersNone(previewed.body)),
       warned,
     );
+    // what the registry read otherwise than it was written (a value under its stored word, a fine value written
+    // alone as its wider one), whole and beside the repairs, which are cut short
+    const reads = readingsOf(body.repairs, (body.diagnosis as { repairs?: unknown } | null)?.repairs);
+    const aboutReads = reads.length ? readingsNext(ctx.turn, document, reads) : null;
     return {
       output: {
         document,
@@ -1706,6 +1838,7 @@ const queryDraft: OneTool = {
         // the answer came and the stage counts did not: said plainly, and never as a slow question
         ...(cut ? { stage_counts: cutNote(cut, previewed.kind === "ok") } : {}),
         ...(about ? { warnings: shorten(warned as unknown as JsonValue, 3000), about_warnings: about } : {}),
+        ...(aboutReads ? { readings: readingsSaid(reads), about_readings: aboutReads } : {}),
         // an answer of no rows: the step that kept none, with what reached it, whatever the shortening left
         ...(emptied ? { emptied } : {}),
         preview:
@@ -1713,7 +1846,7 @@ const queryDraft: OneTool = {
             ? previewOf(ctx, previewed.body)
             : { unavailable: previewed.kind === "blocked" ? plainly(previewed.reason) : previewed.kind },
         ...(measured ? { measures: measured } : {}),
-        repairs: shorten((body.repairs ?? null) as JsonValue, 1500),
+        repairs: shorten((repairsOnly(body.repairs) ?? null) as JsonValue, 1500),
       },
     };
   },

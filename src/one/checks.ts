@@ -287,6 +287,31 @@ export function flawedComplaint(t: TurnState, answer: string): string | null {
   return [count, emptied, narrow].filter(Boolean).join("; ");
 }
 
+/** A value as an answer may say it: its words whatever joins them (brain-neck, brain neck), a plural allowed. */
+function valueSaid(answer: string, value: string): boolean {
+  const words = value.split(/[^A-Za-z0-9]+/u).filter(Boolean);
+  if (words.length === 0) return true;
+  return new RegExp(`(?<![A-Za-z0-9])${words.join("[^A-Za-z0-9]{0,3}")}s?(?![A-Za-z0-9])`, "iu").test(answer);
+}
+
+/**
+ * What is missing from an answer whose question the registry read wider than it was written: a fine value written
+ * alone (`body_part = brain`) counted as its wider value (`body_region = head`). The answer says in a clause which
+ * was counted, by the wider value's word. Null when it does, when the question the answer keeps was read as it was
+ * written (drafted again with the clause that keeps the fine value alone), or when the turn ended with a question.
+ */
+export function widerSaidComplaint(t: TurnState, answer: string): string | null {
+  if (t.widened.length === 0 || t.asked || answer.trim() === "") return null;
+  const kept = keptDocument(t.drafted, answer);
+  const missing = t.widened.filter((w) => w.document === kept && !valueSaid(answer, w.as_value));
+  if (missing.length === 0) return null;
+  const read = missing
+    .map((w) => `${w.wrote} written alone as the wider ${w.as_axis} = ${w.as_value}`)
+    .join(" and ");
+  const word = missing.map((w) => w.as_value).join(" and ");
+  return `the registry read ${read}, and document ${kept} counted that: say in one short clause which was counted, with the word ${word}`;
+}
+
 /**
  * What is missing from an answer whose question compares a maker, a scanner model, a station or a site with
  * spellings the registry stores: the answer says which spellings were counted. Null when it names each (up to
@@ -344,6 +369,9 @@ export async function complaintsOf(c: CheckContext): Promise<string[]> {
   // a question stored with a warning that its count is not what was asked: never the one the answer rests on
   const flawed = flawedComplaint(c.turn, answer);
   if (flawed) out.push(flawed);
+  // a fine value the registry read as its wider one: the answer says which was counted
+  const wider = widerSaidComplaint(c.turn, answer);
+  if (wider) out.push(wider);
   // a maker, a model, a station or a site named in the question: the answer says which spellings were counted
   const spelled = spellingsComplaint(c.turn, answer);
   if (spelled) out.push(spelled);
