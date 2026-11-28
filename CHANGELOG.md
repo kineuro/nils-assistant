@@ -2,7 +2,9 @@
 
 All notable changes to the NILS assistant are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The first release will be 1.0.0; until then pre-releases are tagged `v1.0.0-alpha.N`.
 
-## [Unreleased]
+## [1.0.0-alpha.38] - 2026-11-28
+
+The thirty-eighth assistant alpha: what the registry read from a question is said to the model and in the answer, a count of nothing is never explained by the model, a set emptied by two conditions is drafted again, the families of images the pack describes are found by the person's words, and the kinds of scan a question counts are said. It relies on engine 1.0.0-beta.24 for the readings, the families and the default kinds; against an older engine it works as before.
 
 ### Added
 
