@@ -2,7 +2,9 @@
 
 All notable changes to the NILS assistant are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The first release will be 1.0.0; until then pre-releases are tagged `v1.0.0-alpha.N`.
 
-## [Unreleased]
+## [1.0.0-alpha.39] - 2026-11-28
+
+The thirty-ninth assistant alpha: an image of an acquisition family the person's words name (SWI, synthetic MRI, a mix sequence, STAGE) is asked under that family, and a draft that asks for one without it goes back. It relies on engine 1.0.0-beta.26 for the field `acquisition_family`; against an older engine it works as before.
 
 ### Added
 
