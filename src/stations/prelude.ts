@@ -44,7 +44,8 @@ export interface AxisValue {
   within?: { axis: string; value: string }[];
   /**
    * On a finer axis: the wider value the registry reads this one as when a clause names it alone (a lone
-   * `body_part = brain` is read as `body_region = head`); `exact: true` in the clause's options keeps it alone.
+   * `body_part = brain` is read as `body_region = head`). How it is kept alone is said by the registry's reading of
+   * a draft, never by the summary or the search.
    */
   read_as?: { axis: string; value: string };
 }
@@ -212,7 +213,8 @@ export function readAsOf(v: AxisValue): { axis: string; value: string } | null {
  * line, the words a person knows a value by stay with the search, and a catalog without these fields reads as before.
  *
  * A fine value the registry reads as its wider one when it is written alone (`read_as`) says so in a few words on
- * its line, with how it is kept alone, and gets a line for that even where it has no description.
+ * its line, and gets a line for that even where it has no description. How it is kept alone is not said: a chat
+ * that read the option here wrote it in its first draft, where the wider value was meant.
  */
 export function renderAxis(a: Axis, all: readonly Axis[] = []): string[] {
   const coarser = all.filter((x) => x.coarse_of === a.name).map((x) => x.name);
@@ -235,7 +237,7 @@ export function renderAxis(a: Axis, all: readonly Axis[] = []): string[] {
     // on the finer axis the relation is told once, by the coarse value's line: a value with no meaning gets none
     if (!means && !(kin && (v.covers ?? []).length) && !wider) continue;
     const text = means.length > MEANING_CHARS ? `${means.slice(0, MEANING_CHARS).trimEnd()}…` : means;
-    const about = [kin, wider ? `alone read as ${wider.axis} = ${wider.value}, exact: true keeps it` : ""]
+    const about = [kin, wider ? `alone read as ${wider.axis} = ${wider.value}` : ""]
       .filter(Boolean)
       .join("; ");
     out.push(`  - ${v.id}${about ? ` (${about})` : ""}${text ? `: ${text}` : ""}`);

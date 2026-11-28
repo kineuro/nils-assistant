@@ -672,12 +672,11 @@ export function sortingLine(
       `a fine value within ${w.axis} = ${w.value}, the wider choice${wide.length > 1 ? `, which covers ${wide.join(", ")}` : ""}`,
     );
   }
-  // a fine value the registry reads as its wider one when it is written alone, and the clause that keeps it alone
+  // a fine value the registry reads as its wider one when it is written alone. How it is kept alone is not said
+  // here: a chat shown the option before any draft wrote it first, and so went round the reading; the registry's
+  // own reading of a draft says it, and only then
   const wider = readAsOf(x);
-  if (wider)
-    kin.push(
-      `written alone it is read as ${wider.axis} = ${wider.value}; ["=", {exact: true}, ["axis", {}, "${a.name}"], "${x.id}"] keeps it alone`,
-    );
+  if (wider) kin.push(`written alone it is read as ${wider.axis} = ${wider.value}`);
   const means = typeof x.description === "string" ? x.description.replace(/\s+/gu, " ").trim() : "";
   return `scan sorting ${a.name} = ${x.id}${label}${also.length ? `, also known as ${also.join(", ")}` : ""}${kin.length ? ` (${kin.join("; ")})` : ""}${means ? `: ${means}` : ""}`;
 }
@@ -1376,7 +1375,7 @@ export function readingsNext(
     out.push(
       again
         ? `The registry read ${read} again, as was said before in this turn: draft no more for it. Keep the document, and say in the answer in one clause which was counted: ${counted}.`
-        : `The registry read ${read}, and the stored document holds that. It is the reading of the person's word unless their words ask for the fine value alone (how far the scan reaches, "the brain alone", "ending above the neck"). Only then draft the whole document again, once, with ${exact}. Otherwise keep the document. Say in the answer in one clause which was counted: ${counted}, or ${alone} alone.`,
+        : `The registry read ${read}, and the stored document holds that. It is the reading of the person's word unless their words ask for the fine value alone (how far the scan reaches, "the brain alone", "ending above the neck"); the value's name in their words (brain scans, all brain) does not ask for it. Only then draft the whole document again, once, with ${exact}. Otherwise keep the document. Say in the answer in one clause which was counted: ${counted}, or ${alone} alone.`,
     );
   }
   const other = reads.filter((r) => r.kind !== "word" && r.kind !== "wider");
