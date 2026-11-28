@@ -1717,6 +1717,29 @@ const registryDescribe: OneTool = {
 
 // ------------------------------------------------------------------ questions of the registry
 
+/**
+ * A stored question diagnosed again with the diagnose door's whole time (the registry's `sync_timeout_ms`, four
+ * times the draft's by default), for an answer of none whose stage counts the draft cut. `whole` is the diagnosis
+ * where it came counted whole, with its `zero_rows`, its funnel and its warnings; where its counts were cut too,
+ * `whole` is null and `cut` says what this longer count left out. Null where the door did not answer. One call.
+ */
+async function diagnosedAgain(
+  ctx: ToolCtx,
+  s: Seam,
+  document: number,
+): Promise<{ whole: unknown; cut: ReturnType<typeof countsCut> } | null> {
+  ctx.write.progress("Finding where the answer went to none");
+  const d = await s.door(
+    "/api/ask/diagnose",
+    "POST",
+    { document_id: document },
+    { toolCallId: `${ctx.toolCallId}-diagnose`, phase: PHASE },
+  );
+  if (d.kind !== "ok" || !d.body || typeof d.body !== "object" || Array.isArray(d.body)) return null;
+  const cut = countsCut(d.body);
+  return cut ? { whole: null, cut } : { whole: d.body, cut: null };
+}
+
 const queryDraft: OneTool = {
   name: "query_draft",
   description:
@@ -1744,14 +1767,14 @@ const queryDraft: OneTool = {
     const body = (drafted.kind === "ok" ? drafted.body : {}) as Record<string, unknown>;
     // the stage counts the draft's own short time cut (the funnel of a question with a pick is counted stage by
     // stage): no slow question yet, since its answer is still to be asked for with the door's full time
-    const cut = countsCut(body.diagnosis);
+    const draftCut = countsCut(body.diagnosis);
     // a count held back at plain is written as held, never as a null read as none (record 55 K7)
-    const diagnosis = (whole: boolean): JsonValue => {
-      const d = withHeldCounts((body.diagnosis ?? null) as JsonValue);
-      return shorten(cut && whole ? withoutJobPath(d) : d, 3000);
+    const diagnosisOf = (of: unknown, without: boolean): JsonValue => {
+      const d = withHeldCounts((of ?? null) as JsonValue);
+      return shorten(without ? withoutJobPath(d) : d, 3000);
     };
     const diagnosed = (): Record<string, JsonValue> => ({
-      ...(body.diagnosis ? { diagnosis: diagnosis(false) } : {}),
+      ...(body.diagnosis ? { diagnosis: diagnosisOf(body.diagnosis, false) } : {}),
       ...(body.repairs ? { repairs: shorten(body.repairs as JsonValue, 1500) } : {}),
     });
     // a timeout is its own outcome, never a draft that did not validate: with the document where the registry stored it
@@ -1816,17 +1839,22 @@ const queryDraft: OneTool = {
       previewed.kind === "ok" && /^\s*measures\s*:/mu.test(String(args.text))
         ? await measuresOf(ctx, document)
         : null;
+    const none = previewed.kind === "ok" && answersNone(previewed.body);
+    // an answer of none whose stage counts the draft's short time cut says neither the step that kept none nor a
+    // warning, and a chat left with that probed and explained the zero itself: the stored document is diagnosed
+    // once more, with the door's whole time, and that diagnosis stands for the draft's wherever one is read. One
+    // call and only for a zero; where it is cut too or does not answer, everything is as the draft left it
+    const again = none && draftCut ? await diagnosedAgain(ctx, s, document) : null;
+    const diagnosis = again?.whole ?? body.diagnosis;
+    const cut = again ? again.cut : draftCut;
     noteCounted(ctx, document, cut, previewed.kind === "ok");
     // the registry's warnings, whole and beside the diagnosis, which is cut short for a long funnel; one that says
     // the count is not what was asked sends the model to draft again, once a turn
-    const warned = warningsOf(body.diagnosis);
+    const warned = warningsOf(diagnosis);
     const about = warned.length ? warningsNext(ctx.turn, document, warned) : null;
     // an answer of none, a count of 0 as an empty list: the step that kept none where the registry names it, and
     // in every case that the zero is neither explained nor probed
-    const emptied = emptiedBeside(
-      emptiedOf(body.diagnosis, previewed.kind === "ok" && answersNone(previewed.body)),
-      warned,
-    );
+    const emptied = emptiedBeside(emptiedOf(diagnosis, none), warned);
     // what the registry read otherwise than it was written (a value under its stored word, a fine value written
     // alone as its wider one), whole and beside the repairs, which are cut short
     const reads = readingsOf(body.repairs, (body.diagnosis as { repairs?: unknown } | null)?.repairs);
@@ -1834,7 +1862,7 @@ const queryDraft: OneTool = {
     return {
       output: {
         document,
-        diagnosis: diagnosis(true),
+        diagnosis: diagnosisOf(diagnosis, Boolean(cut)),
         // the answer came and the stage counts did not: said plainly, and never as a slow question
         ...(cut ? { stage_counts: cutNote(cut, previewed.kind === "ok") } : {}),
         ...(about ? { warnings: shorten(warned as unknown as JsonValue, 3000), about_warnings: about } : {}),
