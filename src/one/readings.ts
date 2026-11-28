@@ -14,6 +14,10 @@
 // draft that goes against it is sent back before it reaches the registry,
 // with the exact shape to use. Each fault is sent back once a turn; a draft
 // that keeps it after that goes on as it is, so a check can never loop.
+// One fault more goes back every time (2026-11-28, from a trial): a value
+// kept alone with `exact: true` before the registry read it in the turn.
+// The option is the way to keep a fine value after the registry read it as
+// its wider one, and written first it was the way round that reading.
 
 import { parse } from "yaml";
 import {
@@ -402,6 +406,26 @@ export interface DraftFault {
   key: string;
   why: string;
   next: string;
+  /** Sent back every time it is drafted, not once a turn: there is no draft in which it may stand. */
+  every?: true;
+}
+
+/**
+ * The axis values a draft keeps alone with `exact: true`: each clause that carries the option and names an axis.
+ * The option keeps a fine value from being read as its wider one (a lone `body_part = brain` as the head).
+ */
+export function keptAlone(doc: Record<string, unknown>): { axis: string; values: string[]; op: string }[] {
+  const out: { axis: string; values: string[]; op: string }[] = [];
+  for (const c of clausesOf(doc.sets)) {
+    if (c[1].exact !== true && c[1].exact !== "true") continue;
+    const args = c.slice(2);
+    const axis = args.flatMap((a) =>
+      isClause(a) && a[0] === "axis" && typeof a[2] === "string" ? [a[2]] : [],
+    );
+    if (axis.length === 0) continue;
+    out.push({ axis: axis[0] as string, values: args.flatMap((a) => namesOf(a, doc)), op: c[0] });
+  }
+  return out;
 }
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -418,12 +442,30 @@ export interface Spellings {
  */
 export function draftFaults(
   text: string,
-  turn: Pick<TurnState, "message" | "readings">,
+  turn: Pick<TurnState, "message" | "readings"> & Partial<Pick<TurnState, "widened">>,
   spellings: Spellings | null = null,
 ): DraftFault[] {
   const doc = readDraft(text);
   if (!doc) return [];
   const out: DraftFault[] = [];
+  // `exact: true` is written only after the registry read the value wider in this turn: a chat that wrote it in
+  // its first draft counted the fine value where the words meant the wider one, and nothing then warns of it
+  const first = keptAlone(doc).filter((k) => !(turn.widened ?? []).some((w) => w.axis === k.axis));
+  if (first.length) {
+    const said = (k: (typeof first)[number]): string => `${k.axis} = ${k.values.join(", ") || "its value"}`;
+    const plain = first
+      .map(
+        (k) =>
+          `\`["${k.op}", {}, ["axis", {}, "${k.axis}"], ${k.values.length === 1 ? JSON.stringify(k.values[0]) : "<the value>"}]\``,
+      )
+      .join(" and ");
+    out.push({
+      key: `exact-first:${[...new Set(first.map((k) => k.axis))].join(",")}`,
+      every: true,
+      why: `the draft keeps ${[...new Set(first.map(said))].join(" and ")} alone with \`exact: true\` before the registry read that value in this turn: the option is never written first`,
+      next: `Write the value plainly, ${plain}, with empty options. The registry reads it and says what it read (\`readings\`). \`exact: true\` is for the draft after that, and only when the person's words ask for the fine value alone.`,
+    });
+  }
   const datasets = datasetsAsked(doc);
   const cohorts = cohortsAsked(doc);
   for (const r of turn.readings) {
@@ -477,14 +519,16 @@ export function draftFaults(
 
 /**
  * What a draft is sent back with before it reaches the registry: every fault it has that this turn was not sent
- * back for yet, in one answer; null when there is none, so the same fault never sends a draft back twice.
+ * back for yet, in one answer; null when there is none, so the same fault never sends a draft back twice. The one
+ * fault with no draft it may stand in (`every`: a value kept alone before the registry read it) goes back each
+ * time; the turn's own guards on its tool calls bound it.
  */
 export function sendDraftBack(
   text: string,
-  turn: Pick<TurnState, "message" | "readings" | "sentBack">,
+  turn: Pick<TurnState, "message" | "readings" | "sentBack"> & Partial<Pick<TurnState, "widened">>,
   spellings: Spellings | null = null,
 ): { why: string; next: string } | null {
-  const faults = draftFaults(text, turn, spellings).filter((f) => !turn.sentBack.has(f.key));
+  const faults = draftFaults(text, turn, spellings).filter((f) => f.every || !turn.sentBack.has(f.key));
   if (faults.length === 0) return null;
   for (const f of faults) turn.sentBack.add(f.key);
   return {

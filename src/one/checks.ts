@@ -21,7 +21,7 @@ import {
   slowDocument,
   type TurnState,
 } from "./state.ts";
-import { alikePairs, NARROW_WARNING } from "./tools.ts";
+import { alikePairs, EMPTIED_WARNING, NARROW_WARNING } from "./tools.ts";
 import { unplainWords } from "./words.ts";
 
 const SQL =
@@ -259,8 +259,9 @@ export function cohortSaidComplaint(t: TurnState, answer: string): string | null
 /**
  * What is wrong with an answer that rests on a question the registry warned about: its dates the wrong way round
  * (`reversed_dates`) or a sequence read after its rows were cut (`sequence_inherited`), which mean the count is not
- * what was asked, or a filter narrower than the person's word (`narrow_value`), whose count is right only where the
- * words ask for the fine value alone. Null when the question the answer keeps carries no such warning, or when the
+ * what was asked, a filter narrower than the person's word (`narrow_value`), whose count is right only where the
+ * words ask for the fine value alone, or a set emptied by two conditions that never hold together (`emptied_by`),
+ * whose none is the answer only where the words put both on that item. Null when the question the answer keeps carries no such warning, or when the
  * model drafted again and the warning came a second time: then the tool told it to answer and say so, and nothing
  * loops. The turn is sent back by its checks once at most, so this complaint is made once.
  */
@@ -275,11 +276,40 @@ export function flawedComplaint(t: TurnState, answer: string): string | null {
   const narrow = codes.includes(NARROW_WARNING)
     ? `document ${kept} was stored with the warning ${NARROW_WARNING}: its filter names one fine value and kept a small share, where the wider value the warning names holds most of the rest. Unless the person's words ask for that one value alone, write the clause the warning's fix gave and draft it again, then answer from the new count; where they do, say in the answer which value was counted and that the wider one holds more`
     : null;
-  const wrong = codes.filter((c) => c !== NARROW_WARNING);
+  // a set emptied by two conditions that never hold together: none only where the words put both on that item
+  const emptied = codes.includes(EMPTIED_WARNING)
+    ? `document ${kept} was stored with the warning ${EMPTIED_WARNING}: one of its sets keeps no row because two of its conditions never hold together. Unless the person's words put both on that item, leave out the clause the warning named (the item as a set of its own, with the conditions that do apply to it) and draft it again, then answer from the new count and say in one clause which condition was left off which item; where they do, say in the answer which two conditions never hold together`
+    : null;
+  const wrong = codes.filter((c) => c !== NARROW_WARNING && c !== EMPTIED_WARNING);
   const count = wrong.length
     ? `document ${kept} was stored with the warning ${wrong.join(" and ")}, which means its count is not what was asked: mend the document as the warning's fix said and draft it again, then answer from the new count`
     : null;
-  return [count, narrow].filter(Boolean).join("; ");
+  return [count, emptied, narrow].filter(Boolean).join("; ");
+}
+
+/** A value as an answer may say it: its words whatever joins them (brain-neck, brain neck), a plural allowed. */
+function valueSaid(answer: string, value: string): boolean {
+  const words = value.split(/[^A-Za-z0-9]+/u).filter(Boolean);
+  if (words.length === 0) return true;
+  return new RegExp(`(?<![A-Za-z0-9])${words.join("[^A-Za-z0-9]{0,3}")}s?(?![A-Za-z0-9])`, "iu").test(answer);
+}
+
+/**
+ * What is missing from an answer whose question the registry read wider than it was written: a fine value written
+ * alone (`body_part = brain`) counted as its wider value (`body_region = head`). The answer says in a clause which
+ * was counted, by the wider value's word. Null when it does, when the question the answer keeps was read as it was
+ * written (drafted again with the clause that keeps the fine value alone), or when the turn ended with a question.
+ */
+export function widerSaidComplaint(t: TurnState, answer: string): string | null {
+  if (t.widened.length === 0 || t.asked || answer.trim() === "") return null;
+  const kept = keptDocument(t.drafted, answer);
+  const missing = t.widened.filter((w) => w.document === kept && !valueSaid(answer, w.as_value));
+  if (missing.length === 0) return null;
+  const read = missing
+    .map((w) => `${w.wrote} written alone as the wider ${w.as_axis} = ${w.as_value}`)
+    .join(" and ");
+  const word = missing.map((w) => w.as_value).join(" and ");
+  return `the registry read ${read}, and document ${kept} counted that: say in one short clause which was counted, with the word ${word}`;
 }
 
 /**
@@ -339,6 +369,9 @@ export async function complaintsOf(c: CheckContext): Promise<string[]> {
   // a question stored with a warning that its count is not what was asked: never the one the answer rests on
   const flawed = flawedComplaint(c.turn, answer);
   if (flawed) out.push(flawed);
+  // a fine value the registry read as its wider one: the answer says which was counted
+  const wider = widerSaidComplaint(c.turn, answer);
+  if (wider) out.push(wider);
   // a maker, a model, a station or a site named in the question: the answer says which spellings were counted
   const spelled = spellingsComplaint(c.turn, answer);
   if (spelled) out.push(spelled);

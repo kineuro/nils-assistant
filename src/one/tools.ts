@@ -79,7 +79,15 @@ import {
   type Sessions,
   selectionSpec,
 } from "../stations/pipelines.ts";
-import { type Axis, type AxisValue, catalogOf, derivedRef, madeOn, prelude } from "../stations/prelude.ts";
+import {
+  type Axis,
+  type AxisValue,
+  catalogOf,
+  derivedRef,
+  madeOn,
+  prelude,
+  readAsOf,
+} from "../stations/prelude.ts";
 import { failedOf, readRun } from "../stations/run-read.ts";
 import { CARD_OF, type ChangeKind, theChanges } from "./changes.ts";
 import { SHAPED_FILE } from "./chart.ts";
@@ -91,6 +99,7 @@ import {
   newestFirst,
   readDatasets,
 } from "./datasets.ts";
+import { familiesFound, familyLines, HEADER_TEXT_FIELDS, headerLine, headerMatches } from "./families.ts";
 import { functionsFound } from "./functions.ts";
 import { parseNext } from "./grammar.ts";
 import type { Mounted, ToolName } from "./mount.ts";
@@ -524,7 +533,7 @@ export function partLines(text: string, part: string | null): string[] {
   const out: string[] = [];
   let axes = false;
   for (const l of lines) {
-    if (/^Axes of a stack/u.test(l)) axes = true;
+    if (/^(?:Axes of a stack|Families of images)/u.test(l)) axes = true;
     else if (axes && !/^(?:- | {2}- )/u.test(l)) axes = false;
     if (axes || (!/^ {2}- /u.test(l) && re.test(l))) out.push(l);
   }
@@ -664,6 +673,11 @@ export function sortingLine(
       `a fine value within ${w.axis} = ${w.value}, the wider choice${wide.length > 1 ? `, which covers ${wide.join(", ")}` : ""}`,
     );
   }
+  // a fine value the registry reads as its wider one when it is written alone. How it is kept alone is not said
+  // here: a chat shown the option before any draft wrote it first, and so went round the reading; the registry's
+  // own reading of a draft says it, and only then
+  const wider = readAsOf(x);
+  if (wider) kin.push(`written alone it is read as ${wider.axis} = ${wider.value}`);
   const means = typeof x.description === "string" ? x.description.replace(/\s+/gu, " ").trim() : "";
   return `scan sorting ${a.name} = ${x.id}${label}${also.length ? `, also known as ${also.join(", ")}` : ""}${kin.length ? ` (${kin.join("; ")})` : ""}${means ? `: ${means}` : ""}`;
 }
@@ -735,7 +749,10 @@ export function sortingFound(axes: readonly Axis[], ws: readonly string[]): stri
 /** What the catalog says of one axis's values, for a lookup of the axis by its name: the wider values first, then each value it describes or relates. Empty where it says nothing. */
 export function axisAbout(axis: Axis, axes: readonly Axis[]): string[] {
   const told = (x: AxisValue) =>
-    Boolean(x.description) || (x.covers ?? []).length > 0 || (x.within ?? []).length > 0;
+    Boolean(x.description) ||
+    (x.covers ?? []).length > 0 ||
+    (x.within ?? []).length > 0 ||
+    readAsOf(x) !== null;
   const wide = axis.values.flatMap((x) =>
     (x.within ?? []).flatMap((w) => {
       const v = w && typeof w.axis === "string" ? axisValueOf(axes, w.axis, w.value) : null;
@@ -751,10 +768,7 @@ export function searchCatalog(
   words: string,
   datasets: readonly DatasetFact[] = [],
 ): string[] {
-  const ws = words
-    .toLowerCase()
-    .split(/[^a-z0-9.+-]+/u)
-    .filter((w) => w.length >= 2);
+  const ws = searchWords(words);
   const hit = (s: string) => ws.some((w) => s.toLowerCase().includes(w));
   const out: string[] = [];
   // the main scans are a condition on a stack, never the pick clause: the chat
@@ -793,8 +807,70 @@ export function searchCatalog(
       );
   for (const d of cat?.diseases ?? [])
     for (const c of d.courses ?? []) if (hit(c) || hit(d.name)) out.push(`course ${c} of ${d.name}`);
-  return [...new Set(out)].slice(0, 40);
+  // a family of images the words name, whole and first: what one acquisition leaves and the clauses that find each
+  // image, as the pack files them. Beside the names above, never among the forty of them
+  return [...familyLines(familiesFound(cat?.families, words)), ...[...new Set(out)].slice(0, 40)];
 }
+
+/** The words of a search as the registry's names are compared with them. */
+export function searchWords(words: string): string[] {
+  return words
+    .toLowerCase()
+    .split(/[^a-z0-9.+-]+/u)
+    .filter((w) => w.length >= 2);
+}
+
+/**
+ * The header texts that hold a search's words, where the words name no sorting value and no family: the scanners'
+ * own words for something the axes do not split. Read through the catalog's values door, the most common values of
+ * each text field the catalog lists for a stack, once a conversation; said as header text, never as a sorting
+ * value. Empty where the words name a value or a family, where the person's detail shows the field as shapes, or
+ * where no value holds a word.
+ */
+async function headerTextFound(
+  ctx: ToolCtx,
+  cat: ReturnType<typeof catalogOf>,
+  words: string,
+): Promise<string[]> {
+  if (!cat) return [];
+  if (sortingFound(cat.axes ?? [], searchWords(words)).length || familiesFound(cat.families, words).length)
+    return [];
+  const listed = new Set(
+    (cat.levels ?? [])
+      .filter((l) => l.level === "stack")
+      .flatMap((l) => l.fields.filter((f) => f.type === "text").map((f) => f.path)),
+  );
+  const out: string[] = [];
+  for (const field of HEADER_TEXT_FIELDS.filter((f) => listed.has(f))) {
+    let values = ctx.convo.headerText.get(field);
+    if (!values) {
+      const a = await seam(ctx, "ask-help").call({
+        method: "GET",
+        path: `/api/ask/catalog/stack/${encodeURIComponent(field)}/values?limit=${HEADER_SAMPLE}`,
+        toolCallId: `${ctx.toolCallId}-header-${field}`,
+        phase: PHASE,
+        rows: HEADER_SAMPLE,
+      });
+      const b = (a.kind === "ok" && a.body && typeof a.body === "object" ? a.body : {}) as Record<
+        string,
+        unknown
+      >;
+      // shapes are no values: a field this person's detail does not show is not searched; one that could not be
+      // read is not asked for again in this conversation
+      values =
+        b.kind === "values" && Array.isArray(b.items)
+          ? b.items.flatMap((i) => (Array.isArray(i) && typeof i[0] === "string" ? [i[0]] : []))
+          : [];
+      ctx.convo.headerText.set(field, values);
+    }
+    const matches = headerMatches(values, words);
+    if (matches.length) out.push(headerLine(field, matches));
+  }
+  return out;
+}
+
+/** How many of a text field's most common values a header-text search asks for: the values door gives no more. */
+const HEADER_SAMPLE = 50;
 
 /** The datasets a person's turn read; read now when none were. */
 async function datasetsFor(ctx: ToolCtx): Promise<DatasetFact[]> {
@@ -940,7 +1016,7 @@ const NOT_TRIED = ["study-instance-uid", "patient-id", "personnummer"];
 const registrySearch: OneTool = {
   name: "registry_search",
   description:
-    "Find the registry's own names for the person's words: fields, sorting values of scans (base, technique, modifier, body region and the others; each with what it means and the wider value that covers it, where the registry says), event kinds, cohorts, datasets (with their counts), derived fields, disease courses, how to ask for the main scans NILS picked, and the functions of a question with how each is written (days between, years apart, the previous visit, first to last, since, a share). Give `words`. With `level` and `field` instead, a sample of what one field holds (at most 20 values): look up a maker, a scanner model, a station or a site this way before a question names one, since the registry stores several spellings.",
+    "Find the registry's own names for the person's words: fields, sorting values of scans (base, technique, modifier, body region and the others; each with what it means and the wider value that covers it, where the registry says), families of images (what one acquisition of a kind leaves in a session, each image with the clauses that find it, by one of the family's words or an image's id), event kinds, cohorts, datasets (with their counts), derived fields, disease courses, how to ask for the main scans NILS picked, and the functions of a question with how each is written (days between, years apart, the previous visit, first to last, since, a share). Give `words`. With `level` and `field` instead, a sample of what one field holds (at most 20 values): look up a maker, a scanner model, a station or a site this way before a question names one, since the registry stores several spellings.",
   input: v.object({
     words: v.optional(v.string()),
     level: v.optional(v.string()),
@@ -982,7 +1058,10 @@ const registrySearch: OneTool = {
     const words = str(args.words);
     if (!words) return refuse("nothing to look for", "Give words, or a level and a field.");
     if (!catalogOf(ctx.subject)) await summaryText(ctx);
-    const found = searchCatalog(catalogOf(ctx.subject), words, await datasetsFor(ctx));
+    const found = [
+      ...searchCatalog(catalogOf(ctx.subject), words, await datasetsFor(ctx)),
+      ...(await headerTextFound(ctx, catalogOf(ctx.subject), words)),
+    ];
     const selection = selectionNamed(words, ctx.turn.message);
     if (selection !== null)
       return {
@@ -1132,8 +1211,19 @@ export const COUNT_WARNINGS: Record<string, string> = {
 export const NARROW_WARNING = "narrow_value";
 const NARROW_MEANS =
   "a filter names one fine value and kept a small share of the rows, while the values beside it under the same wider value hold most of the rest, so the filter is most likely narrower than the person's word";
+/**
+ * The warning that a set keeps no row because two of its conditions hold together on no scan, one of them perhaps
+ * inherited from a set it draws from: "original acquisitions only" in a shared set, and an item drawn from it that is
+ * a reconstruction by its own values. Its path names the clause to leave out, its message both clauses and how many
+ * rows the set holds without it. The count of 0 is the document's and most likely not what was asked, so the model
+ * drafts again with the item as a set of its own, unless the words put both conditions on that item.
+ */
+export const EMPTIED_WARNING = "emptied_by";
+const EMPTIED_MEANS =
+  "a set keeps no row because two of its conditions, one of them perhaps inherited from a set it draws from, hold together on no scan";
 /** The warnings that send the model to draft again, once a turn each. */
-const redrafts = (code: string): boolean => code in COUNT_WARNINGS || code === NARROW_WARNING;
+const redrafts = (code: string): boolean =>
+  code in COUNT_WARNINGS || code === NARROW_WARNING || code === EMPTIED_WARNING;
 /** The warnings that are advice: the count stands as the document says it. */
 const ADVICE_WARNINGS = new Set(["sequence_before_where"]);
 /** A warning that says nothing of the count: which sets a release could take. */
@@ -1174,6 +1264,10 @@ export function warningsOf(diagnosis: unknown): DraftIssue[] {
  * once a turn, however many clauses or documents carry it, and the second time the answer says which value was
  * counted. It differs in one thing: the count is right where the words ask for the fine value alone, so the model
  * is told to keep the document then and say so.
+ *
+ * A set emptied by two conditions that never hold together (`emptied_by`) goes the same way, once a turn: the
+ * clause the warning names is left out of that item's set, unless the words put both conditions on the item, and
+ * then none is the answer and it says which two never hold together.
  */
 export function warningsNext(
   turn: Pick<TurnState, "flawed" | "sentBack">,
@@ -1195,6 +1289,16 @@ export function warningsNext(
     out.push(
       `The warning ${wrong.join(" and ")} is still there after another draft: answer with what the question counted, and say in one plain sentence that the count may not be what was asked, and why.`,
     );
+  if (warned.some((w) => w.code === EMPTIED_WARNING)) {
+    const again = turn.sentBack.has(`warning:${EMPTIED_WARNING}`);
+    turn.flawed.push({ document, code: EMPTIED_WARNING });
+    turn.sentBack.add(`warning:${EMPTIED_WARNING}`);
+    out.push(
+      again
+        ? `The warning ${EMPTIED_WARNING} is still there after another draft: draft no more for it. Answer that there is none, and say in one plain sentence which two conditions never hold together, as the warning names them.`
+        : `Do not answer from this count: ${EMPTIED_WARNING} means ${EMPTIED_MEANS}. Unless the person's words put the condition the warning names on this very item (one they say of all the items in general is not that), leave that clause out of this item's set: write the item as a set of its own that does not draw from the shared set, keeping the conditions that do apply to it, and draft the whole document again; the answer then says in one clause which condition was left off which item. Where the words do ask for both, none is the answer: keep the document, and say in the answer which two conditions never hold together.`,
+    );
+  }
   if (warned.some((w) => w.code === NARROW_WARNING)) {
     const again = turn.sentBack.has(`warning:${NARROW_WARNING}`);
     turn.flawed.push({ document, code: NARROW_WARNING });
@@ -1216,22 +1320,244 @@ export function warningsNext(
 }
 
 /**
- * Where an answer of no rows went to nothing (2026-11-13): the step of the funnel that kept none, with what
+ * A reading: a value of a draft that the registry read otherwise than it was written, and rewrote in the stored
+ * document. `word`: a value named by an earlier or a maker's word, rewritten to the one stored word. `wider`: a
+ * fine value the pack declares as read as its wider value when written alone (a lone `body_part = brain` as
+ * `body_region = head`), with the clause that keeps the fine value alone (`exact`). `default`: nothing was
+ * written; the registry added the values a question counts unless it names others (the kinds of scan, on the
+ * disposition axis) to a stack set that kept no clause on that axis, with the values in `as_values`.
+ */
+export interface RegistryReading {
+  path: string;
+  /** The registry's own sentence, whole. */
+  what: string;
+  kind: string;
+  axis: string;
+  wrote: string;
+  as_axis: string;
+  as_value: string;
+  /** For `default`: the values a question counts unless it names others. */
+  as_values?: string[];
+  exact?: string;
+}
+
+/** The most readings of one draft the model is told of one by one; a document seldom holds more than two. */
+const READINGS_SAID = 12;
+
+/**
+ * The readings among the repairs of a draft's answer and of its diagnosis (each list may carry them), each once.
+ * A repair without `read` is a structural one and no reading; a registry that sends none answers an empty list.
+ */
+export function readingsOf(...lists: unknown[]): RegistryReading[] {
+  const out = new Map<string, RegistryReading>();
+  for (const list of lists)
+    for (const raw of Array.isArray(list) ? list : []) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const r = raw as Record<string, unknown>;
+      const read = r.read;
+      if (!read || typeof read !== "object" || Array.isArray(read)) continue;
+      const x = read as Record<string, unknown>;
+      const as_values = (Array.isArray(x.as_values) ? x.as_values : []).filter(
+        (y): y is string => typeof y === "string" && y.trim() !== "",
+      );
+      const [kind, wrote, as_value] = [
+        str(x.kind),
+        str(x.wrote) ?? "",
+        str(x.as_value) ?? (as_values.length ? as_values.join(", ") : null),
+      ];
+      // a default the registry added stands for nothing written; every other reading names what was written
+      if (!kind || !as_value || (!wrote && kind !== "default")) continue;
+      const axis = str(x.axis) ?? "";
+      const exact = str(x.exact);
+      const one: RegistryReading = {
+        path: str(r.path) ?? "",
+        what: str(r.what) ?? "",
+        kind,
+        axis,
+        wrote,
+        as_axis: str(x.as_axis) ?? axis,
+        as_value,
+        ...(as_values.length ? { as_values } : {}),
+        ...(exact ? { exact } : {}),
+      };
+      out.set(`${one.path}|${one.kind}|${one.axis}|${one.wrote}`, one);
+    }
+  return [...out.values()];
+}
+
+/** The repairs of a draft's answer that are no readings: the structural ones, as the model read them before. */
+function repairsOnly(repairs: unknown): unknown {
+  if (!Array.isArray(repairs)) return repairs;
+  const kept = repairs.filter(
+    (r) => !(r && typeof r === "object" && !Array.isArray(r) && (r as Record<string, unknown>).read),
+  );
+  return kept.length === repairs.length ? repairs : kept;
+}
+
+/** The readings as the model reads them beside the diagnosis: each with its path and the registry's sentence, whole. */
+function readingsSaid(reads: readonly RegistryReading[]): JsonValue {
+  // the kinds of scan the registry added are one reading for each stack set that named none, in the same words:
+  // said once, with the other places it was added at
+  const added = reads.filter((r) => r.kind === "default");
+  const rest = reads.filter((r) => r.kind !== "default");
+  const said: JsonValue[] = rest.slice(0, READINGS_SAID).map((r) => ({
+    path: r.path,
+    what: r.what || `${axisValue(r.axis, r.wrote)} was read as ${axisValue(r.as_axis, r.as_value)}`,
+  }));
+  if (rest.length > READINGS_SAID) said.push(`and ${rest.length - READINGS_SAID} more of the same kinds`);
+  const first = added[0];
+  if (first)
+    said.push({
+      path: first.path,
+      what:
+        first.what || `${first.as_axis} ${first.as_value} was added, since the set names no ${first.as_axis}`,
+      ...(added.length > 1 ? { also_at: added.slice(1).map((r) => r.path) } : {}),
+    });
+  return said;
+}
+
+/** The values a question counts unless it names others, as the default reading of the kinds of scan glosses them. */
+const KINDS_COUNTED = ["acquisition", "scanner_derived"];
+
+const axisValue = (axis: string, value: string): string => (axis ? `${axis} = ${value}` : value);
+const listedAnd = (xs: readonly string[]): string =>
+  xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`;
+
+/**
+ * What the model does with the readings of a stored draft. A value stored under another word (`word`): nothing,
+ * the stored document holds the stored word, and the model writes that word from now on. A fine value read as its
+ * wider value (`wider`): that is the reading of the person's word unless their words ask for the fine value alone,
+ * and only then the model drafts again, once a turn, with the clause that keeps it alone (`exact`); otherwise the
+ * document stands. Either way the answer says in a clause which was counted, which the check before the turn
+ * settles holds it to (`widerSaidComplaint`). The second time such a reading comes in a turn nothing more is drafted
+ * for it, so the turn cannot loop.
+ *
+ * The kinds of scan the registry added (`default`) ask nothing: the count holds them, the model keeps the document
+ * unless the person's words name other kinds, and the answer says it only where the words named a kind of image.
+ * The document is not flawed, and no check holds the answer to it.
+ */
+export function readingsNext(
+  turn: Pick<TurnState, "widened" | "sentBack">,
+  document: number,
+  reads: readonly RegistryReading[],
+): string {
+  const out: string[] = [];
+  const word = reads.filter((r) => r.kind === "word");
+  if (word.length)
+    out.push(
+      `The registry stores ${listedAnd(word.map((r) => `${r.wrote} as ${axisValue(r.as_axis, r.as_value)}`))}: there is nothing to do, the stored document holds the stored word. Write ${listedAnd([...new Set(word.map((r) => r.as_value))])} from now on.`,
+    );
+  const wider = reads.filter((r) => r.kind === "wider");
+  if (wider.length) {
+    const again = turn.sentBack.has("reading:wider");
+    turn.sentBack.add("reading:wider");
+    for (const r of wider)
+      if (
+        !turn.widened.some((w) => w.document === document && w.wrote === r.wrote && w.as_value === r.as_value)
+      )
+        turn.widened.push({
+          document,
+          axis: r.axis,
+          wrote: r.wrote,
+          as_axis: r.as_axis,
+          as_value: r.as_value,
+        });
+    const read = listedAnd(
+      wider.map(
+        (r) =>
+          `${axisValue(r.axis, r.wrote)}, written alone, as the wider ${axisValue(r.as_axis, r.as_value)}`,
+      ),
+    );
+    const counted = listedAnd([...new Set(wider.map((r) => r.as_value))]);
+    const alone = listedAnd([...new Set(wider.map((r) => r.wrote))]);
+    const exact = listedAnd(
+      wider.map((r) => `${r.exact ?? "the same clause with `exact: true` in its options"} at ${r.path}`),
+    );
+    out.push(
+      again
+        ? `The registry read ${read} again, as was said before in this turn: draft no more for it. Keep the document, and say in the answer in one clause which was counted: ${counted}.`
+        : `The registry read ${read}, and the stored document holds that. It is the reading of the person's word unless their words ask for the fine value alone (how far the scan reaches, "the brain alone", "ending above the neck"); the value's name in their words (brain scans, all brain) does not ask for it. Only then draft the whole document again, once, with ${exact}. Otherwise keep the document. Say in the answer in one clause which was counted: ${counted}, or ${alone} alone.`,
+    );
+  }
+  // the kinds of scan a question counts unless it says: added by the registry, nothing to mend and nothing held
+  const added = reads.filter((r) => r.kind === "default");
+  if (added.length) {
+    const again = turn.sentBack.has("reading:default");
+    turn.sentBack.add("reading:default");
+    const first = added[0] as RegistryReading;
+    const values = first.as_values?.length ? first.as_values : first.as_value.split(/\s*,\s*/u);
+    const kinds = `${first.as_axis || first.axis} ${values.join(" or ")}`;
+    const holds =
+      values.length === KINDS_COUNTED.length && KINDS_COUNTED.every((k) => values.includes(k))
+        ? "the count holds original acquisitions and scanner-derived images, and leaves reformats, scouts and working scans out"
+        : "the count holds those kinds and leaves every other kind out, as the registry's sentence says";
+    const sets =
+      added.length === 1 ? "the stack set that names none" : `the ${added.length} stack sets that name none`;
+    out.push(
+      again
+        ? `The registry added the kinds of scan a question counts unless it says (${kinds}) again, as was said before in this turn: keep the document.`
+        : `The registry added the kinds of scan a question counts unless it says (${kinds}) to ${sets}: ${holds}. That is the reading unless the person's words name other kinds of image (reformats too, every image): only then is the ${first.as_axis || first.axis} clause written as their words ask. Otherwise keep the document, and draft nothing for it. Say it in the answer in one clause only where the person's words named a kind of image; otherwise say nothing of it.`,
+    );
+  }
+  const other = reads.filter((r) => r.kind !== "word" && r.kind !== "wider" && r.kind !== "default");
+  if (other.length)
+    out.push("The other readings are as the registry says them: the stored document holds what was read.");
+  return out.join(" ");
+}
+
+/**
+ * Whether a preview answers none: a list with no row, or a count whose one row holds 0 rows. A count's preview is
+ * one row of numbers, so nothing keyed on the number of rows sees its zero. A list held back whole is not none.
+ */
+export function answersNone(preview: unknown): boolean {
+  if (!preview || typeof preview !== "object" || Array.isArray(preview)) return false;
+  if (heldListOf(preview) !== null) return false;
+  const b = preview as { level?: unknown; columns?: unknown; rows?: unknown };
+  if (!Array.isArray(b.rows)) return false;
+  if (b.rows.length === 0) return true;
+  if (b.level !== "count") return false;
+  const row = b.rows[0];
+  if (!Array.isArray(row)) return false;
+  const names = (Array.isArray(b.columns) ? b.columns : []).map((c) =>
+    typeof c === "string" ? c : String((c as { name?: unknown } | null)?.name ?? ""),
+  );
+  const at = names.indexOf("rows");
+  if (at >= 0) return row[at] === 0;
+  const counts = row.filter((x) => typeof x === "number");
+  return counts.length > 0 && counts.length === row.length && counts.every((x) => x === 0);
+}
+
+/** What the model is told of every answer of none: no reason of its own, and no probing with the same conditions. */
+export const ZERO_GUARD =
+  "Give the person no reason for the zero that the registry did not name, and do not probe with further documents that carry the same conditions.";
+
+/**
+ * Where an answer of none went to nothing (2026-11-13): the step of the funnel that kept none, with what
  * reached it, from the registry's own `zero_rows` and its funnel; null for an answer with rows. Read from the
  * whole diagnosis: the copy the model reads is shortened, and a funnel of more than about two dozen stages loses
  * its last ones there.
+ *
+ * A count of 0 is none as an empty list is (`none`, from the preview): a registry that names no step for it
+ * (`zero_rows` null) still gets the model told that the zero is not explained and not probed. A chat once told a
+ * person that no scan carried a value at all, from a probe that held the same wrong condition as the question.
  */
-export function emptiedOf(diagnosis: unknown): Record<string, JsonValue> | null {
-  if (!diagnosis || typeof diagnosis !== "object" || Array.isArray(diagnosis)) return null;
-  const d = diagnosis as Record<string, unknown>;
+export function emptiedOf(diagnosis: unknown, none = false): Record<string, JsonValue> | null {
+  const d = (
+    diagnosis && typeof diagnosis === "object" && !Array.isArray(diagnosis) ? diagnosis : {}
+  ) as Record<string, unknown>;
   const why = str(d.zero_rows);
-  if (!why) return null;
+  if (!why)
+    return none
+      ? {
+          registry: "no step named",
+          next: `The answer is none, and the registry named no step that kept none. Read in the diagnosis which step went to 0. When the person's words ask for that condition as it is written, none is the answer: say what was counted, and no reason of your own. When they do not (a name or a value spelled otherwise, a condition the words put on another item), change that step and no other, and draft again. ${ZERO_GUARD}`,
+        }
+      : null;
   const funnel = (Array.isArray(d.funnel) ? d.funnel : []).filter(
     (x): x is Record<string, unknown> => Boolean(x) && typeof x === "object" && !Array.isArray(x),
   );
   const at = funnel.findIndex((x) => x.rows === 0 && x.subjects === 0);
-  const next =
-    "The answer has no rows because of this one step. When the person's words ask for that condition as it is written, none is the answer: say which condition left none, and how many reached it. When they do not (a name or a value spelled otherwise, a field read on the wrong set, a value missing on both sides of an `=`, which never compares as equal), change that step and no other, and draft again.";
+  const next = `The answer has no rows because of this one step. When the person's words ask for that condition as it is written, none is the answer: say which condition left none, and how many reached it. When they do not (a name or a value spelled otherwise, a field read on the wrong set, a value missing on both sides of an \`=\`, which never compares as equal), change that step and no other, and draft again. ${ZERO_GUARD}`;
   if (at < 0) return { registry: why, next };
   const stage = funnel[at] as Record<string, unknown>;
   const before = at > 0 && funnel[at - 1]?.set === stage.set ? funnel[at - 1] : null;
@@ -1247,6 +1573,21 @@ export function emptiedOf(diagnosis: unknown): Record<string, JsonValue> | null 
     passed_it: 0,
     registry: why,
     next,
+  };
+}
+
+/**
+ * The same, where the registry also warned that two conditions emptied a set (`emptied_by`): what to do is said
+ * once, by the warning, and the step's own way on is left out so the two do not pull apart.
+ */
+function emptiedBeside(
+  emptied: Record<string, JsonValue> | null,
+  warned: readonly DraftIssue[],
+): Record<string, JsonValue> | null {
+  if (!emptied || !warned.some((w) => w.code === EMPTIED_WARNING)) return emptied;
+  return {
+    ...emptied,
+    next: `The warning ${EMPTIED_WARNING} names the two conditions that never hold together: do as about_warnings says. ${ZERO_GUARD}`,
   };
 }
 
@@ -1496,10 +1837,43 @@ const registryDescribe: OneTool = {
 
 // ------------------------------------------------------------------ questions of the registry
 
+/**
+ * A stored question diagnosed again with the diagnose door's whole time (the registry's `sync_timeout_ms`, four
+ * times the draft's by default), for an answer of none whose stage counts the draft cut. `whole` is the diagnosis
+ * where it came counted whole, with its `zero_rows`, its funnel and its warnings, and also where its counts were
+ * cut and it still says where the answer went to none (the registry names the step that kept none, and the two
+ * conditions that emptied a set, before it counts the funnel); where it was cut and says neither, `whole` is null.
+ * `cut` says what this longer count left out. Null where the door did not answer. One call.
+ */
+async function diagnosedAgain(
+  ctx: ToolCtx,
+  s: Seam,
+  document: number,
+): Promise<{ whole: unknown; cut: ReturnType<typeof countsCut> } | null> {
+  ctx.write.progress("Finding where the answer went to none");
+  const d = await s.door(
+    "/api/ask/diagnose",
+    "POST",
+    { document_id: document },
+    { toolCallId: `${ctx.toolCallId}-diagnose`, phase: PHASE },
+  );
+  if (d.kind !== "ok" || !d.body || typeof d.body !== "object" || Array.isArray(d.body)) return null;
+  const cut = countsCut(d.body);
+  return { whole: cut && !saysWhyNone(d.body) ? null : d.body, cut };
+}
+
+/** Whether a diagnosis says where an answer went to none: the step that kept none, or a warning of a set emptied. */
+function saysWhyNone(diagnosis: unknown): boolean {
+  const d = (
+    diagnosis && typeof diagnosis === "object" && !Array.isArray(diagnosis) ? diagnosis : {}
+  ) as Record<string, unknown>;
+  return Boolean(str(d.zero_rows)) || warningsOf(diagnosis).some((w) => w.code === EMPTIED_WARNING);
+}
+
 const queryDraft: OneTool = {
   name: "query_draft",
   description:
-    "Store a whole question of the registry written as a YAML document (the find-data skill says how). It is repaired where it can be and stored when it validates; the answer carries the stored `document` id, its diagnosis (what each set kept) and a preview (the count, or the first rows). A refused draft lists every issue with its path: fix them all in one draft; one that could not be read says which part to write again. An answer of no rows names the step that kept none (`emptied`). A question that is valid but too slow for the chat is answered as `slow` with its `document`: never draft it again; it runs as a job (propose_change, kind job_plan).",
+    "Store a whole question of the registry written as a YAML document (the find-data skill says how). It is repaired where it can be and stored when it validates; the answer carries the stored `document` id, its diagnosis (what each set kept) and a preview (the count, or the first rows). A refused draft lists every issue with its path: fix them all in one draft; one that could not be read says which part to write again. An answer of no rows, or a count of 0, names the step that kept none (`emptied`); a value the registry read otherwise than it was written is said in `readings`. A question that is valid but too slow for the chat is answered as `slow` with its `document`: never draft it again; it runs as a job (propose_change, kind job_plan).",
   input: v.object({ text: v.string() }),
   salient: ["text"],
   step: "Writing the query",
@@ -1523,14 +1897,14 @@ const queryDraft: OneTool = {
     const body = (drafted.kind === "ok" ? drafted.body : {}) as Record<string, unknown>;
     // the stage counts the draft's own short time cut (the funnel of a question with a pick is counted stage by
     // stage): no slow question yet, since its answer is still to be asked for with the door's full time
-    const cut = countsCut(body.diagnosis);
+    const draftCut = countsCut(body.diagnosis);
     // a count held back at plain is written as held, never as a null read as none (record 55 K7)
-    const diagnosis = (whole: boolean): JsonValue => {
-      const d = withHeldCounts((body.diagnosis ?? null) as JsonValue);
-      return shorten(cut && whole ? withoutJobPath(d) : d, 3000);
+    const diagnosisOf = (of: unknown, without: boolean): JsonValue => {
+      const d = withHeldCounts((of ?? null) as JsonValue);
+      return shorten(without ? withoutJobPath(d) : d, 3000);
     };
     const diagnosed = (): Record<string, JsonValue> => ({
-      ...(body.diagnosis ? { diagnosis: diagnosis(false) } : {}),
+      ...(body.diagnosis ? { diagnosis: diagnosisOf(body.diagnosis, false) } : {}),
       ...(body.repairs ? { repairs: shorten(body.repairs as JsonValue, 1500) } : {}),
     });
     // a timeout is its own outcome, never a draft that did not validate: with the document where the registry stored it
@@ -1595,19 +1969,36 @@ const queryDraft: OneTool = {
       previewed.kind === "ok" && /^\s*measures\s*:/mu.test(String(args.text))
         ? await measuresOf(ctx, document)
         : null;
-    const emptied = emptiedOf(body.diagnosis);
+    const none = previewed.kind === "ok" && answersNone(previewed.body);
+    // an answer of none whose stage counts the draft's short time cut says neither the step that kept none nor a
+    // warning, and a chat left with that probed and explained the zero itself: the stored document is diagnosed
+    // once more, with the door's whole time, and that diagnosis stands for the draft's wherever one is read. One
+    // call and only for a zero; where it is cut too and says nothing of the zero, or does not answer, everything
+    // is as the draft left it. A draft whose cut diagnosis already names the step is not diagnosed again
+    const again =
+      none && draftCut && !saysWhyNone(body.diagnosis) ? await diagnosedAgain(ctx, s, document) : null;
+    const diagnosis = again?.whole ?? body.diagnosis;
+    const cut = again ? again.cut : draftCut;
     noteCounted(ctx, document, cut, previewed.kind === "ok");
     // the registry's warnings, whole and beside the diagnosis, which is cut short for a long funnel; one that says
     // the count is not what was asked sends the model to draft again, once a turn
-    const warned = warningsOf(body.diagnosis);
+    const warned = warningsOf(diagnosis);
     const about = warned.length ? warningsNext(ctx.turn, document, warned) : null;
+    // an answer of none, a count of 0 as an empty list: the step that kept none where the registry names it, and
+    // in every case that the zero is neither explained nor probed
+    const emptied = emptiedBeside(emptiedOf(diagnosis, none), warned);
+    // what the registry read otherwise than it was written (a value under its stored word, a fine value written
+    // alone as its wider one), whole and beside the repairs, which are cut short
+    const reads = readingsOf(body.repairs, (body.diagnosis as { repairs?: unknown } | null)?.repairs);
+    const aboutReads = reads.length ? readingsNext(ctx.turn, document, reads) : null;
     return {
       output: {
         document,
-        diagnosis: diagnosis(true),
+        diagnosis: diagnosisOf(diagnosis, Boolean(cut)),
         // the answer came and the stage counts did not: said plainly, and never as a slow question
         ...(cut ? { stage_counts: cutNote(cut, previewed.kind === "ok") } : {}),
         ...(about ? { warnings: shorten(warned as unknown as JsonValue, 3000), about_warnings: about } : {}),
+        ...(aboutReads ? { readings: readingsSaid(reads), about_readings: aboutReads } : {}),
         // an answer of no rows: the step that kept none, with what reached it, whatever the shortening left
         ...(emptied ? { emptied } : {}),
         preview:
@@ -1615,7 +2006,7 @@ const queryDraft: OneTool = {
             ? previewOf(ctx, previewed.body)
             : { unavailable: previewed.kind === "blocked" ? plainly(previewed.reason) : previewed.kind },
         ...(measured ? { measures: measured } : {}),
-        repairs: shorten((body.repairs ?? null) as JsonValue, 1500),
+        repairs: shorten((repairsOnly(body.repairs) ?? null) as JsonValue, 1500),
       },
     };
   },
@@ -2247,13 +2638,35 @@ const queryRunReadonly: OneTool = {
         : timeoutOf(d)
           ? { parts: [...PARTS_COUNTED], budget_ms: null }
           : null;
-    const emptied = d.kind === "ok" ? emptiedOf(d.body) : null;
+    // the registry's warnings, whole, as a draft's answer carries them: one that says the count is not what was
+    // asked sends the model to draft again, once a turn, and marks the document flawed. One this very document was
+    // marked with when it was drafted in this turn is not said a second time: running a document again is no
+    // other draft, and must not release what the draft was told
+    const warned = d.kind === "ok" ? warningsOf(d.body) : [];
+    const marked = (w: DraftIssue): boolean =>
+      ctx.turn.flawed.some((f) => f.document === document && f.code === w.code);
+    const told = [...new Set(warned.filter(marked).map((w) => w.code))];
+    const fresh = warned.filter((w) => !marked(w));
+    const about = [
+      fresh.length ? warningsNext(ctx.turn, document, fresh) : "",
+      told.length
+        ? `What was said of ${told.join(" and ")} when this document was drafted in this turn stands: running it again changes nothing of it.`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    // a count of 0 is none as an empty list is, whether or not the registry named the step
+    const emptied =
+      d.kind === "ok"
+        ? emptiedBeside(emptiedOf(d.body, p.kind === "ok" && answersNone(p.body)), warned)
+        : null;
     if (d.kind === "ok" || cut) noteCounted(ctx, document, cut, p.kind === "ok");
     return {
       output: {
         document,
         diagnosis: held ? shorten(cut ? withoutJobPath(held) : held, 3000) : null,
         ...(cut ? { stage_counts: cutNote(cut, p.kind === "ok") } : {}),
+        ...(about ? { warnings: shorten(warned as unknown as JsonValue, 3000), about_warnings: about } : {}),
         ...(emptied ? { emptied } : {}),
         preview: p.kind === "ok" ? previewOf(ctx, p.body) : null,
       },

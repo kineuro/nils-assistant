@@ -314,20 +314,29 @@ describe("the find skill", () => {
       /\*\*Brain\*\*, \*\*head\*\* \(brain scans, all brain\): `\["=", \{\}, \["axis", \{\}, "body_region"\], "head"\]`/u,
     );
     expect(region).toMatch(
-      /`body_part` `brain` and `brain-neck` only split the head by how far the stack reaches, written only when the words ask for that reach/u,
+      /`body_part` `brain` and `brain-neck` only split the head by how far the stack reaches\./u,
     );
+    // the fine value is written only when the words ask for that reach, and plainly: how it is kept alone is the
+    // registry's to say, after it read the draft
+    expect(region).toMatch(
+      /Only when the words ask for that reach itself \(\*\*the brain alone\*\*\) write the fine value, plainly: the registry then says what it read and how to keep the fine value alone \(`readings`\), which is for the draft after that\./u,
+    );
+    expect(region).not.toMatch(/exact/u);
     expect(region).toMatch(/\*\*Chest\*\*: `body_region` `chest`\./u);
     expect(region).toMatch(/\*\*The spine\*\* in general: `body_region` `spine`\./u);
     expect(region).toMatch(/\*\*Neck\*\* is the fine part, `body_part` `neck`, never every spine/u);
     expect(region).toMatch(/a named level or the spinal cord is the value `registry_search` finds\./u);
-    // the principle, for a word two values share
+    // the principle, for a word that is also a value's name: the meaning decides, never the name
     expect(region).toMatch(
-      /A word in both a region and a fine part: read each value's meaning in the facts and take the one asked; in doubt use `registry_search`, never guess\.$/u,
+      /A word that is also a value's name is not that value: the value's meaning in the facts decides, never the name\./u,
+    );
+    expect(region).toMatch(
+      /In doubt between a region and a fine part use `registry_search`, never guess\.$/u,
     );
     // no blanket rule that an anatomy word is the region
     expect(region).not.toMatch(/names the region/u);
     // short, in the skill's voice, and no figure of any registry
-    expect(region.split(/\s+/u).length).toBeLessThan(110);
+    expect(region.split(/\s+/u).length).toBeLessThan(150);
     expect(region).not.toMatch(/\d{2,}/u);
     expect(region).not.toMatch(/\bpeople\b|\bstation\b|\bdoor\b/iu);
   });
@@ -342,7 +351,7 @@ describe("the find skill", () => {
     expect(doubt).toMatch(/check that step's value with `registry_search`[^.]*and draft again\./u);
     expect(doubt).toMatch(/Never tell the person a reason for a small number that you did not verify\./u);
     expect(doubt).toMatch(/the warning `narrow_value` names the step and the clause to write in its place/u);
-    expect(doubt.split(/\s+/u).length).toBeLessThan(90);
+    expect(doubt.split(/\s+/u).length).toBeLessThan(130);
     // the rule for a count of none stands beside it
     expect(find.body).toMatch(/A set that \*\*drops to zero\*\* on a name the question gave/u);
   });

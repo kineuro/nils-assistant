@@ -73,9 +73,16 @@ export interface TurnState {
   /**
    * The questions stored this turn with a warning that says their count is not what was asked (dates the wrong way
    * round, a sequence read after its rows were cut), or that a filter is narrower than the person's word
-   * (`narrow_value`): the model drafts again once for each kind, and the answer never rests on one unasked.
+   * (`narrow_value`), or that a set keeps no row because two of its conditions never hold together (`emptied_by`):
+   * the model drafts again once for each kind, and the answer never rests on one unasked.
    */
   flawed: { document: number; code: string }[];
+  /**
+   * The questions stored this turn in which the registry read a fine value written alone as its wider value (a
+   * lone `body_part = brain` as `body_region = head`): the answer says in a clause which was counted. Only after
+   * such a reading of an axis may a draft of the turn keep a value of it alone with `exact: true`.
+   */
+  widened: { document: number; axis: string; wrote: string; as_axis: string; as_value: string }[];
   /** The spellings of a device's name (a maker, a model, a station, a site) the stored questions compare with: the answer names them. */
   spellings: Map<number, string[]>;
   /** What the turn's analysis handed the person from its workspace's /out: charts and files, and what was seen. */
@@ -149,6 +156,11 @@ export interface ConversationState {
   cohorts: string[];
   /** The stored values of the fields the conversation looked up with the registry's search (src/one/spellings.ts). */
   looked: Map<string, { values: string[]; truncated: boolean }>;
+  /**
+   * The most common header texts of a stack's text fields (the series description, the protocol name), read once
+   * a conversation for a search whose words name no sorting value and no family (src/one/families.ts).
+   */
+  headerText: Map<string, string[]>;
   /** The numbers the conversation's earlier turns were given and stated, as this process saw them. */
   known: Set<number>;
   /** The turns of the conversation this process saw start. */
@@ -183,6 +195,7 @@ export function newTurn(conversation: string, message: string, now = Date.now())
     readings: [],
     sentBack: new Set(),
     flawed: [],
+    widened: [],
     spellings: new Map(),
     outputs: { charts: [], files: [], seen: new Map() },
     shaped: [],
@@ -217,6 +230,7 @@ export function conversationOf(id: string): ConversationState {
       datasets: [],
       cohorts: [],
       looked: new Map(),
+      headerText: new Map(),
       known: new Set(),
       turns: 0,
       unseen: false,

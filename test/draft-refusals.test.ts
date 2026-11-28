@@ -286,7 +286,7 @@ describe("an answer of no rows names the step that kept none", () => {
     passed_it: 0,
     registry:
       "no session of good survives where t1.station_name = flair.station_name; everything after it is empty",
-    next: "The answer has no rows because of this one step. When the person's words ask for that condition as it is written, none is the answer: say which condition left none, and how many reached it. When they do not (a name or a value spelled otherwise, a field read on the wrong set, a value missing on both sides of an `=`, which never compares as equal), change that step and no other, and draft again.",
+    next: "The answer has no rows because of this one step. When the person's words ask for that condition as it is written, none is the answer: say which condition left none, and how many reached it. When they do not (a name or a value spelled otherwise, a field read on the wrong set, a value missing on both sides of an `=`, which never compares as equal), change that step and no other, and draft again. Give the person no reason for the zero that the registry did not name, and do not probe with further documents that carry the same conditions.",
   };
 
   it("says it in the draft's answer, beside the funnel, so the step is not left to be found among 22 stages", async () => {
