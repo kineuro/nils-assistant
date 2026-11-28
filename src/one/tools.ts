@@ -99,6 +99,7 @@ import {
   newestFirst,
   readDatasets,
 } from "./datasets.ts";
+import { familiesFound, familyLines, HEADER_TEXT_FIELDS, headerLine, headerMatches } from "./families.ts";
 import { functionsFound } from "./functions.ts";
 import { parseNext } from "./grammar.ts";
 import type { Mounted, ToolName } from "./mount.ts";
@@ -532,7 +533,7 @@ export function partLines(text: string, part: string | null): string[] {
   const out: string[] = [];
   let axes = false;
   for (const l of lines) {
-    if (/^Axes of a stack/u.test(l)) axes = true;
+    if (/^(?:Axes of a stack|Families of images)/u.test(l)) axes = true;
     else if (axes && !/^(?:- | {2}- )/u.test(l)) axes = false;
     if (axes || (!/^ {2}- /u.test(l) && re.test(l))) out.push(l);
   }
@@ -767,10 +768,7 @@ export function searchCatalog(
   words: string,
   datasets: readonly DatasetFact[] = [],
 ): string[] {
-  const ws = words
-    .toLowerCase()
-    .split(/[^a-z0-9.+-]+/u)
-    .filter((w) => w.length >= 2);
+  const ws = searchWords(words);
   const hit = (s: string) => ws.some((w) => s.toLowerCase().includes(w));
   const out: string[] = [];
   // the main scans are a condition on a stack, never the pick clause: the chat
@@ -809,8 +807,70 @@ export function searchCatalog(
       );
   for (const d of cat?.diseases ?? [])
     for (const c of d.courses ?? []) if (hit(c) || hit(d.name)) out.push(`course ${c} of ${d.name}`);
-  return [...new Set(out)].slice(0, 40);
+  // a family of images the words name, whole and first: what one acquisition leaves and the clauses that find each
+  // image, as the pack files them. Beside the names above, never among the forty of them
+  return [...familyLines(familiesFound(cat?.families, words)), ...[...new Set(out)].slice(0, 40)];
 }
+
+/** The words of a search as the registry's names are compared with them. */
+export function searchWords(words: string): string[] {
+  return words
+    .toLowerCase()
+    .split(/[^a-z0-9.+-]+/u)
+    .filter((w) => w.length >= 2);
+}
+
+/**
+ * The header texts that hold a search's words, where the words name no sorting value and no family: the scanners'
+ * own words for something the axes do not split. Read through the catalog's values door, the most common values of
+ * each text field the catalog lists for a stack, once a conversation; said as header text, never as a sorting
+ * value. Empty where the words name a value or a family, where the person's detail shows the field as shapes, or
+ * where no value holds a word.
+ */
+async function headerTextFound(
+  ctx: ToolCtx,
+  cat: ReturnType<typeof catalogOf>,
+  words: string,
+): Promise<string[]> {
+  if (!cat) return [];
+  if (sortingFound(cat.axes ?? [], searchWords(words)).length || familiesFound(cat.families, words).length)
+    return [];
+  const listed = new Set(
+    (cat.levels ?? [])
+      .filter((l) => l.level === "stack")
+      .flatMap((l) => l.fields.filter((f) => f.type === "text").map((f) => f.path)),
+  );
+  const out: string[] = [];
+  for (const field of HEADER_TEXT_FIELDS.filter((f) => listed.has(f))) {
+    let values = ctx.convo.headerText.get(field);
+    if (!values) {
+      const a = await seam(ctx, "ask-help").call({
+        method: "GET",
+        path: `/api/ask/catalog/stack/${encodeURIComponent(field)}/values?limit=${HEADER_SAMPLE}`,
+        toolCallId: `${ctx.toolCallId}-header-${field}`,
+        phase: PHASE,
+        rows: HEADER_SAMPLE,
+      });
+      const b = (a.kind === "ok" && a.body && typeof a.body === "object" ? a.body : {}) as Record<
+        string,
+        unknown
+      >;
+      // shapes are no values: a field this person's detail does not show is not searched; one that could not be
+      // read is not asked for again in this conversation
+      values =
+        b.kind === "values" && Array.isArray(b.items)
+          ? b.items.flatMap((i) => (Array.isArray(i) && typeof i[0] === "string" ? [i[0]] : []))
+          : [];
+      ctx.convo.headerText.set(field, values);
+    }
+    const matches = headerMatches(values, words);
+    if (matches.length) out.push(headerLine(field, matches));
+  }
+  return out;
+}
+
+/** How many of a text field's most common values a header-text search asks for: the values door gives no more. */
+const HEADER_SAMPLE = 50;
 
 /** The datasets a person's turn read; read now when none were. */
 async function datasetsFor(ctx: ToolCtx): Promise<DatasetFact[]> {
@@ -956,7 +1016,7 @@ const NOT_TRIED = ["study-instance-uid", "patient-id", "personnummer"];
 const registrySearch: OneTool = {
   name: "registry_search",
   description:
-    "Find the registry's own names for the person's words: fields, sorting values of scans (base, technique, modifier, body region and the others; each with what it means and the wider value that covers it, where the registry says), event kinds, cohorts, datasets (with their counts), derived fields, disease courses, how to ask for the main scans NILS picked, and the functions of a question with how each is written (days between, years apart, the previous visit, first to last, since, a share). Give `words`. With `level` and `field` instead, a sample of what one field holds (at most 20 values): look up a maker, a scanner model, a station or a site this way before a question names one, since the registry stores several spellings.",
+    "Find the registry's own names for the person's words: fields, sorting values of scans (base, technique, modifier, body region and the others; each with what it means and the wider value that covers it, where the registry says), families of images (what one acquisition of a kind leaves in a session, each image with the clauses that find it, by one of the family's words or an image's id), event kinds, cohorts, datasets (with their counts), derived fields, disease courses, how to ask for the main scans NILS picked, and the functions of a question with how each is written (days between, years apart, the previous visit, first to last, since, a share). Give `words`. With `level` and `field` instead, a sample of what one field holds (at most 20 values): look up a maker, a scanner model, a station or a site this way before a question names one, since the registry stores several spellings.",
   input: v.object({
     words: v.optional(v.string()),
     level: v.optional(v.string()),
@@ -998,7 +1058,10 @@ const registrySearch: OneTool = {
     const words = str(args.words);
     if (!words) return refuse("nothing to look for", "Give words, or a level and a field.");
     if (!catalogOf(ctx.subject)) await summaryText(ctx);
-    const found = searchCatalog(catalogOf(ctx.subject), words, await datasetsFor(ctx));
+    const found = [
+      ...searchCatalog(catalogOf(ctx.subject), words, await datasetsFor(ctx)),
+      ...(await headerTextFound(ctx, catalogOf(ctx.subject), words)),
+    ];
     const selection = selectionNamed(words, ctx.turn.message);
     if (selection !== null)
       return {

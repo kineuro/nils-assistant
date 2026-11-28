@@ -54,7 +54,36 @@ export interface Axis {
   multi?: boolean;
   /** The finer axis this axis is the coarse form of. */
   coarse_of?: string;
+  /**
+   * The values a question counts unless it names others: the registry adds them to a stack set that keeps no
+   * clause on this axis (the kinds of scan, on the disposition axis) and says so in a reading.
+   */
+  ask_default?: string[];
   values: AxisValue[];
+}
+/**
+ * One acquisition family as the pack files it and the catalog serves it (2026-11-28): what one acquisition of the
+ * family leaves in a session, each image with the clauses that find it, worked examples, and what the header text
+ * tells where the axes do not split. Every part is the pack's; the assistant writes none of it.
+ */
+export interface Family {
+  family: string;
+  label?: string;
+  /** The words a person uses for it. */
+  terms?: string[];
+  summary?: string;
+  products?: {
+    id: string;
+    what?: string;
+    /** True where the scanner acquired it; false where it is computed or made from others. */
+    acquired?: boolean;
+    /** The clauses that find it, as a document writes them; all must hold. */
+    where?: unknown[];
+    note?: string;
+  }[];
+  /** Worked examples: the words, and the sets of a document as text. */
+  ask?: { words?: string; sets?: string; note?: string }[];
+  raw?: { field: string; what?: string }[];
 }
 export interface Catalog {
   epoch?: number;
@@ -63,6 +92,8 @@ export interface Catalog {
   edges?: { from: string; to: string; cardinality?: string; standing?: string[] }[];
   levels?: Level[];
   axes?: Axis[];
+  /** The acquisition families the pack files, in the order of their ids; absent where the pack has none. */
+  families?: Family[];
   kinds?: {
     name: string;
     category?: string;
@@ -192,6 +223,12 @@ export function kinOf(v: AxisValue, finer?: string): string {
   return parts.join("; ");
 }
 
+/** One family in a line of the summary: its id, its label and the words a person uses for it. */
+export function familyLine(f: Family): string {
+  const terms = (f.terms ?? []).filter((t) => typeof t === "string");
+  return `${f.family}: ${f.label ?? f.family}${terms.length ? `; words: ${terms.join(", ")}` : ""}`;
+}
+
 /** The wider value a fine value is read as when it is written alone, where the catalog says one; null otherwise. */
 export function readAsOf(v: AxisValue): { axis: string; value: string } | null {
   const r = v.read_as;
@@ -218,8 +255,10 @@ export function readAsOf(v: AxisValue): { axis: string; value: string } | null {
  */
 export function renderAxis(a: Axis, all: readonly Axis[] = []): string[] {
   const coarser = all.filter((x) => x.coarse_of === a.name).map((x) => x.name);
+  const counted = (a.ask_default ?? []).filter((x) => typeof x === "string");
   const notes = [
     a.multi ? "multi-valued, use has" : "",
+    counted.length ? `a question counts ${counted.join(", ")} unless it names others` : "",
     a.coarse_of
       ? `the coarse form of ${a.coarse_of}, each value covering the ${a.coarse_of} values on its line below`
       : "",
@@ -268,6 +307,14 @@ export function renderCatalog(c: Catalog): string {
       'Axes of a stack (`["axis", {}, "<name>"]`; compare with `=`, or `has` for a multi-valued axis) and their values:',
     );
     for (const a of c.axes) out.push(...renderAxis(a, c.axes));
+  }
+  const families = (c.families ?? []).filter((f) => f && typeof f.family === "string");
+  if (families.length) {
+    // one line a family, its images left to the search: the summary names what there is to look up
+    out.push(
+      "Families of images (what one acquisition of a kind leaves in a session; registry_search with one of a family's words gives it whole, each image with the clauses that find it):",
+    );
+    for (const f of families) out.push(`- ${familyLine(f)}`);
   }
   if (c.derived?.length) {
     out.push('Derived fields (`["derived", {}, "<name>"]`; one that takes options is written with them):');

@@ -156,6 +156,11 @@ export interface ConversationState {
   cohorts: string[];
   /** The stored values of the fields the conversation looked up with the registry's search (src/one/spellings.ts). */
   looked: Map<string, { values: string[]; truncated: boolean }>;
+  /**
+   * The most common header texts of a stack's text fields (the series description, the protocol name), read once
+   * a conversation for a search whose words name no sorting value and no family (src/one/families.ts).
+   */
+  headerText: Map<string, string[]>;
   /** The numbers the conversation's earlier turns were given and stated, as this process saw them. */
   known: Set<number>;
   /** The turns of the conversation this process saw start. */
@@ -225,6 +230,7 @@ export function conversationOf(id: string): ConversationState {
       datasets: [],
       cohorts: [],
       looked: new Map(),
+      headerText: new Map(),
       known: new Set(),
       turns: 0,
       unseen: false,
