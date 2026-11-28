@@ -13,7 +13,9 @@
 // - a zero whose stage counts the draft cut is diagnosed once more, with the
 //   door's whole time, before the model reads it; a stored question tried
 //   again relays the registry's warnings as a draft does;
-// - the summary and the search say which fine value is read wider alone;
+// - the summary and the search say which fine value is read wider alone,
+//   and never how it is kept alone: a draft that keeps a value alone before
+//   the registry read it in the turn goes back before it is sent;
 // - a registry that sends none of it is read as before.
 
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -43,6 +45,7 @@ const {
   ZERO_GUARD,
 } = await import("../src/one/tools.ts");
 const { complaintsOf, flawedComplaint, widerSaidComplaint } = await import("../src/one/checks.ts");
+const { draftFaults, keptAlone, readDraft, sendDraftBack } = await import("../src/one/readings.ts");
 const { factsSummary } = await import("../src/one/facts.ts");
 const { loadSkills } = await import("../src/one/skills.ts");
 const { forgetPrelude, renderAxis, renderCatalog } = await import("../src/stations/prelude.ts");
@@ -244,7 +247,7 @@ function turnOf(id: string, message: string, subject = "anna@lab") {
 
 const WORD_SAID =
   "The registry stores FLASH as technique = SPGRE: there is nothing to do, the stored document holds the stored word. Write SPGRE from now on.";
-const WIDER_FIRST = `The registry read body_part = brain, written alone, as the wider body_region = head, and the stored document holds that. It is the reading of the person's word unless their words ask for the fine value alone (how far the scan reaches, "the brain alone", "ending above the neck"). Only then draft the whole document again, once, with ${EXACT} at sets.eligible.where[1]. Otherwise keep the document. Say in the answer in one clause which was counted: head, or brain alone.`;
+const WIDER_FIRST = `The registry read body_part = brain, written alone, as the wider body_region = head, and the stored document holds that. It is the reading of the person's word unless their words ask for the fine value alone (how far the scan reaches, "the brain alone", "ending above the neck"); the value's name in their words (brain scans, all brain) does not ask for it. Only then draft the whole document again, once, with ${EXACT} at sets.eligible.where[1]. Otherwise keep the document. Say in the answer in one clause which was counted: head, or brain alone.`;
 const WIDER_AGAIN =
   "The registry read body_part = brain, written alone, as the wider body_region = head again, as was said before in this turn: draft no more for it. Keep the document, and say in the answer in one clause which was counted: head.";
 const WIDER_HELD =
@@ -278,7 +281,7 @@ describe("a fine value written alone, read as its wider value", () => {
     // the document is right as it stands: it is no flawed one
     expect(t.turn.flawed).toEqual([]);
     expect(t.turn.widened).toEqual([
-      { document: 102, wrote: "brain", as_axis: "body_region", as_value: "head" },
+      { document: 102, axis: "body_part", wrote: "brain", as_axis: "body_region", as_value: "head" },
     ]);
     // an answer that does not say which was counted is sent back before the turn settles
     expect(widerSaidComplaint(t.turn, "31 scans are all brain (document 102).")).toBe(WIDER_HELD);
@@ -326,7 +329,13 @@ describe("a fine value written alone, read as its wider value", () => {
     // a wider value of two words is found however the answer joins them
     const turn = newTurn("reads-two-words", "How many?");
     turn.drafted.push(7);
-    turn.widened.push({ document: 7, wrote: "a", as_axis: "body_region", as_value: "lower-limb" });
+    turn.widened.push({
+      document: 7,
+      axis: "body_part",
+      wrote: "a",
+      as_axis: "body_region",
+      as_value: "lower-limb",
+    });
     expect(widerSaidComplaint(turn, "40 scans of the lower limbs (document 7).")).toBeNull();
     expect(widerSaidComplaint(turn, "40 scans of the limb (document 7).")).toMatch(
       /with the word lower-limb$/u,
@@ -390,11 +399,11 @@ describe("a fine value written alone, read as its wider value", () => {
 // ------------------------------------------------------------------ a set emptied by two conditions
 
 const EMPTIED_FIRST =
-  "Do not answer from this count: emptied_by means a set keeps no row because two of its conditions, one of them perhaps inherited from a set it draws from, hold together on no scan. Unless the person's words put the condition the warning names on this very item, leave that clause out of this item's set: write the item as a set of its own that does not draw from the shared set, keeping the conditions that do apply to it, and draft the whole document again. Where the words do ask for both, none is the answer: keep the document, and say in the answer which two conditions never hold together.";
+  "Do not answer from this count: emptied_by means a set keeps no row because two of its conditions, one of them perhaps inherited from a set it draws from, hold together on no scan. Unless the person's words put the condition the warning names on this very item (one they say of all the items in general is not that), leave that clause out of this item's set: write the item as a set of its own that does not draw from the shared set, keeping the conditions that do apply to it, and draft the whole document again; the answer then says in one clause which condition was left off which item. Where the words do ask for both, none is the answer: keep the document, and say in the answer which two conditions never hold together.";
 const EMPTIED_AGAIN =
   "The warning emptied_by is still there after another draft: draft no more for it. Answer that there is none, and say in one plain sentence which two conditions never hold together, as the warning names them.";
 const EMPTIED_HELD =
-  "document 120 was stored with the warning emptied_by: one of its sets keeps no row because two of its conditions never hold together. Unless the person's words put both on that item, leave out the clause the warning named (the item as a set of its own, with the conditions that do apply to it) and draft it again, then answer from the new count; where they do, say in the answer which two conditions never hold together";
+  "document 120 was stored with the warning emptied_by: one of its sets keeps no row because two of its conditions never hold together. Unless the person's words put both on that item, leave out the clause the warning named (the item as a set of its own, with the conditions that do apply to it) and draft it again, then answer from the new count and say in one clause which condition was left off which item; where they do, say in the answer which two conditions never hold together";
 
 describe("the warning of a set emptied by two conditions that never hold together", () => {
   it("reaches the model whole, sends it to draft again, and marks the document flawed", async () => {
@@ -743,22 +752,24 @@ describe("a fine value the registry reads as its wider one when written alone", 
   it("says so on its line of the summary, in a few words, and the summary grows by little", () => {
     const lines = renderCatalog(CATALOG).split("\n");
     expect(lines).toContain(
-      `  - brain (within body_region head; alone read as body_region = head, exact: true keeps it): ${BRAIN}`,
+      `  - brain (within body_region head; alone read as body_region = head): ${BRAIN}`,
     );
     // no other line changes
     const before = renderCatalog(BEFORE).split("\n");
     expect(lines.filter((l) => !before.includes(l))).toHaveLength(1);
     expect(lines).toHaveLength(before.length);
-    // on the fixture: 56 characters, in the summary and in the facts that carry it
-    expect(renderCatalog(CATALOG).length - renderCatalog(BEFORE).length).toBe(56);
-    expect(factsSummary(renderCatalog(CATALOG)).length - factsSummary(renderCatalog(BEFORE)).length).toBe(56);
+    // on the fixture: 34 characters, in the summary and in the facts that carry it
+    expect(renderCatalog(CATALOG).length - renderCatalog(BEFORE).length).toBe(34);
+    expect(factsSummary(renderCatalog(CATALOG)).length - factsSummary(renderCatalog(BEFORE)).length).toBe(34);
     // a value with no description gets a line for it
     expect(
       renderAxis({
         name: "body_part",
         values: [{ id: "knee", read_as: { axis: "body_region", value: "leg" } }],
       }),
-    ).toEqual(["- body_part: knee", "  - knee (alone read as body_region = leg, exact: true keeps it)"]);
+    ).toEqual(["- body_part: knee", "  - knee (alone read as body_region = leg)"]);
+    // how the value is kept alone is nowhere in what is read before a draft
+    expect(renderCatalog(CATALOG)).not.toMatch(/exact/u);
     // a reading that names no value is none
     expect(
       renderAxis({ name: "body_part", values: [{ id: "knee", read_as: { axis: "body_region" } as never }] }),
@@ -769,7 +780,7 @@ describe("a fine value the registry reads as its wider one when written alone", 
     const axis = part(CATALOG);
     const brain = axis?.values.find((v) => v.id === "brain");
     if (!axis || !brain) throw new Error("no brain in the fixture");
-    const line = `scan sorting body_part = brain (a fine value within body_region = head, the wider choice, which covers brain, brain-neck; written alone it is read as body_region = head; ${EXACT} keeps it alone): ${BRAIN}`;
+    const line = `scan sorting body_part = brain (a fine value within body_region = head, the wider choice, which covers brain, brain-neck; written alone it is read as body_region = head): ${BRAIN}`;
     expect(sortingLine(axis, brain, CATALOG.axes)).toBe(line);
     expect(searchCatalog(CATALOG, "brain")).toContain(line);
     expect(axisAbout(axis, CATALOG.axes ?? [])).toContain(line);
@@ -781,12 +792,15 @@ describe("a fine value the registry reads as its wider one when written alone", 
       values: [{ id: "knee", read_as: { axis: "body_region", value: "leg" } }],
     };
     expect(axisAbout(knee, [knee])).toEqual([
-      'scan sorting body_part = knee (written alone it is read as body_region = leg; ["=", {exact: true}, ["axis", {}, "body_part"], "knee"] keeps it alone)',
+      "scan sorting body_part = knee (written alone it is read as body_region = leg)",
     ]);
     // through the tool, on the registry's catalog
     const t = turnOf("reads-search", "what is a brain scan?");
     const found = (await t.run("registry_search", { words: "brain" })) as { registry_data: string[] };
     expect(found.registry_data).toContain(line);
+    // the search never says how a value is kept alone
+    expect(JSON.stringify(found.registry_data)).not.toMatch(/exact: true/u);
+    expect(searchCatalog(CATALOG, "brain head body_part").join("\n")).not.toMatch(/exact: true/u);
   });
 
   it("reads as before on a catalog that says none", () => {
@@ -812,6 +826,108 @@ describe("a fine value the registry reads as its wider one when written alone", 
   });
 });
 
+// ------------------------------------------------------------------ a value kept alone before it was read
+
+/** A draft that keeps the fine value alone, as a chat wrote it in its first draft. */
+const kept = (name: string, axis = "body_part", value = "brain"): string => `ast_version: 1
+name: ${name}
+scheme: default
+sets:
+  scans: {grain: stack, where: [["=", {exact: true}, ["axis", {}, "${axis}"], "${value}"]]}
+out: {set: scans, level: count}
+`;
+/** How many drafts whose text holds a word reached the registry. */
+const draftsSent = (word: string): number =>
+  engine.seen.filter(
+    (c) =>
+      c.path.split("?")[0] === "/api/ask/draft" &&
+      String((c.body as { text?: string } | null)?.text ?? "").includes(word),
+  ).length;
+const KEPT_WHY =
+  "the draft was not sent to the registry: the draft keeps body_part = brain alone with `exact: true` before the registry read that value in this turn: the option is never written first";
+const KEPT_NEXT =
+  'Write the value plainly, `["=", {}, ["axis", {}, "body_part"], "brain"]`, with empty options. The registry reads it and says what it read (`readings`). `exact: true` is for the draft after that, and only when the person\'s words ask for the fine value alone. Change only that and draft the whole document again.';
+
+describe("a value kept alone with exact: true before the registry read it", () => {
+  it("goes back before it is sent, every time, and costs no call of the registry", async () => {
+    const t = turnOf("kept-1", "How many scans are all brain?");
+    const first = await t.draft(kept("kept-first number 70"));
+    expect(first).toEqual({ refused: true, why: KEPT_WHY, next: KEPT_NEXT, stored: false });
+    // there is no way to write it first: the same draft goes back again, and again
+    expect(await t.draft(kept("kept-first number 70"))).toEqual(first);
+    expect(await t.draft(kept("kept-first number 70"))).toEqual(first);
+    expect(draftsSent("kept-first")).toBe(0);
+    expect(t.turn.drafted).toEqual([]);
+  });
+
+  it("passes after the registry read that axis wider in the turn, and only that axis", async () => {
+    const t = turnOf("kept-2", "How many scans show the brain alone, ending above the neck?");
+    // written plainly, the registry reads it and says what it read, with the clause that keeps it alone
+    const plain = await t.draft("name: lone-brain number 71\n");
+    expect(plain.about_readings).toBe(WIDER_FIRST);
+    expect(t.turn.widened.map((w) => w.axis)).toEqual(["body_part"]);
+    // the draft after that may keep it alone
+    const alone = await t.draft(kept("kept-after number 72"));
+    expect(alone.document).toBe(172);
+    expect(alone.refused).toBeUndefined();
+    expect(draftsSent("kept-after")).toBe(1);
+    // a value of another axis was not read: it still goes back
+    const other = await t.draft(kept("kept-other number 73", "technique", "TSE"));
+    expect(other.refused).toBe(true);
+    expect(String(other.why)).toContain("keeps technique = TSE alone with `exact: true`");
+    expect(String(other.next)).toContain('`["=", {}, ["axis", {}, "technique"], "TSE"]`');
+    expect(draftsSent("kept-other")).toBe(0);
+  });
+
+  it("is the same two steps in a later turn of the conversation", async () => {
+    const before = turnOf("kept-3", "How many scans are all brain?");
+    expect((await before.draft("name: lone-brain number 74\n")).about_readings).toBe(WIDER_FIRST);
+    // the person answers that they mean the brain alone: a new turn, and the reading is not carried into it
+    const later = turnOf("kept-3", "Yes, the brain alone.");
+    expect(later.turn.widened).toEqual([]);
+    const first = await later.draft(kept("kept-later number 75"));
+    expect(first).toEqual({ refused: true, why: KEPT_WHY, next: KEPT_NEXT, stored: false });
+    expect(draftsSent("kept-later")).toBe(0);
+    expect((await later.draft("name: lone-brain number 76\n")).about_readings).toBe(WIDER_FIRST);
+    expect((await later.draft(kept("kept-later number 77"))).document).toBe(177);
+    expect(draftsSent("kept-later")).toBe(1);
+  });
+
+  it("reads the option where a draft writes it, and nowhere else", () => {
+    const doc = (where: string) =>
+      readDraft(`sets:\n  scans: {grain: stack, where: [${where}]}\nout: {set: scans, level: count}\n`) ?? {};
+    expect(keptAlone(doc('["=", {exact: true}, ["axis", {}, "body_part"], "brain"]'))).toEqual([
+      { axis: "body_part", values: ["brain"], op: "=" },
+    ]);
+    // inside another clause, and two of them
+    expect(
+      keptAlone(
+        doc(
+          '["or", {}, ["=", {exact: true}, ["axis", {}, "body_part"], "brain"], ["has", {exact: true}, ["axis", {}, "modifier"], "FLAIR"]]',
+        ),
+      ).map((k) => `${k.op} ${k.axis} ${k.values.join()}`),
+    ).toEqual(["= body_part brain", "has modifier FLAIR"]);
+    // written plainly, with the option off, or on a field: nothing
+    expect(keptAlone(doc('["=", {}, ["axis", {}, "body_part"], "brain"]'))).toEqual([]);
+    expect(keptAlone(doc('["=", {exact: false}, ["axis", {}, "body_part"], "brain"]'))).toEqual([]);
+    expect(keptAlone(doc('["=", {exact: true}, ["field", {}, "dataset"], "study-a"]'))).toEqual([]);
+    const turn = { message: "How many?", readings: [], sentBack: new Set<string>() };
+    expect(draftFaults(kept("x"), turn).map((f) => f.key)).toEqual(["exact-first:body_part"]);
+    expect(draftFaults(kept("x"), { ...turn, widened: [] })).toHaveLength(1);
+    expect(
+      draftFaults(kept("x"), {
+        ...turn,
+        widened: [
+          { document: 1, axis: "body_part", wrote: "brain", as_axis: "body_region", as_value: "head" },
+        ],
+      }),
+    ).toEqual([]);
+    // sent back every time, whatever the turn was sent back for before
+    expect(sendDraftBack(kept("x"), turn)).not.toBeNull();
+    expect(sendDraftBack(kept("x"), turn)).not.toBeNull();
+  });
+});
+
 // ------------------------------------------------------------------ the skill
 
 describe("the find skill, on what the registry reads", () => {
@@ -826,24 +942,25 @@ describe("the find skill, on what the registry reads", () => {
       /A word that is also a value's name is not that value: the value's meaning in the facts decides, never the name\./u,
     );
     expect(region).toMatch(
-      /The registry reads a lone `body_part = brain` as the region and says so \(`readings`\)/u,
+      /Only when the words ask for that reach itself \(\*\*the brain alone\*\*\) write the fine value, plainly: the registry then says what it read and how to keep the fine value alone \(`readings`\), which is for the draft after that\./u,
     );
-    expect(region).toMatch(
-      /only when the words ask for that reach \(\*\*the brain alone\*\*\) is the fine value written alone, `\["=", \{exact: true\}, \["axis", \{\}, "body_part"\], "brain"\]`\./u,
-    );
+    // the option is told by a reading alone: nowhere in the skill
+    expect(find.body).not.toMatch(/exact: true/u);
     expect(region.split(/\s+/u).length).toBeLessThan(150);
     expect(region).not.toMatch(/\d{2,}/u);
   });
 
-  it("writes a condition on the items the words put it on, and gives an added item a set of its own", () => {
+  it("keeps a condition said of all items on an item added later, and leaves it off only on the registry's warning", () => {
     const only = bullet("- **Only what the words ask**");
     expect(only).toMatch(
-      /A condition the words put on some items is written on those items' sets, never in a set every item draws from\./u,
+      /A condition the words say of all of them \(all at 3 T, all brain, originals only\) is written on every item, also on one the words add afterwards \(the same count where it also holds \.\.\.\); one said of some items stays on those\./u,
     );
     expect(only).toMatch(
-      /An item the words add with values of its own gets a set of its own, with only the conditions said of it or of everything\. Never leave out a condition the words state for what you believe of a kind of scan: only the warning `emptied_by` says two never hold together\./u,
+      /A condition is left off an item only when the registry warns that it never holds there \(`emptied_by`\), never for what you believe of a kind of scan, and the answer then says which condition was left off which item\./u,
     );
-    expect(only.split(/\s+/u).length).toBeLessThan(130);
+    // one rule, said once: the sentences it replaces are gone
+    expect(only).not.toMatch(/only the conditions said of it or of everything|a set every item draws from/u);
+    expect(only.split(/\s+/u).length).toBeLessThan(150);
   });
 
   it("doubts a zero like a small count, and never explains it", () => {

@@ -316,10 +316,12 @@ describe("the find skill", () => {
     expect(region).toMatch(
       /`body_part` `brain` and `brain-neck` only split the head by how far the stack reaches\./u,
     );
-    // the fine value alone is written only when the words ask for that reach, with the option that keeps it alone
+    // the fine value is written only when the words ask for that reach, and plainly: how it is kept alone is the
+    // registry's to say, after it read the draft
     expect(region).toMatch(
-      /only when the words ask for that reach \(\*\*the brain alone\*\*\) is the fine value written alone, `\["=", \{exact: true\}, \["axis", \{\}, "body_part"\], "brain"\]`\./u,
+      /Only when the words ask for that reach itself \(\*\*the brain alone\*\*\) write the fine value, plainly: the registry then says what it read and how to keep the fine value alone \(`readings`\), which is for the draft after that\./u,
     );
+    expect(region).not.toMatch(/exact/u);
     expect(region).toMatch(/\*\*Chest\*\*: `body_region` `chest`\./u);
     expect(region).toMatch(/\*\*The spine\*\* in general: `body_region` `spine`\./u);
     expect(region).toMatch(/\*\*Neck\*\* is the fine part, `body_part` `neck`, never every spine/u);
