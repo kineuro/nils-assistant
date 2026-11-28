@@ -10,6 +10,9 @@
 // - the warning of a set emptied by two conditions that never hold together
 //   (emptied_by) sends the model to draft again, once a turn;
 // - a count of 0 is none as an empty list is: never explained, never probed;
+// - a zero whose stage counts the draft cut is diagnosed once more, with the
+//   door's whole time, before the model reads it; a stored question tried
+//   again relays the registry's warnings as a draft does;
 // - the summary and the search say which fine value is read wider alone;
 // - a registry that sends none of it is read as before.
 
@@ -28,6 +31,7 @@ const { conversationOf, newTurn } = await import("../src/one/state.ts");
 const {
   answersNone,
   axisAbout,
+  cutNote,
   emptiedOf,
   readingsNext,
   readingsOf,
@@ -116,6 +120,23 @@ const diagnosis = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** A diagnosis whose stage counts ran past the time they were given, as the registry answers it. */
+const PARTS = ["funnel", "drops", "ties", "coarse"];
+const cutAt = (budget_ms: number) => ({
+  valid: true,
+  issues: [],
+  repairs: [],
+  unavailable: { code: "timeout", parts: PARTS, budget_ms, why: `the counts ran past ${budget_ms} ms` },
+});
+/** The warning of a filter narrower than the words, as the diagnosis carries it. */
+const NARROW = {
+  code: "narrow_value",
+  path: "sets.eligible.where[1]",
+  message: "eligible: body_part = brain kept 31 of 4,210 stacks; brain-neck holds 3,900 of the rest.",
+  next: 'to keep them all, write ["=",{},["axis",{},"body_region"],"head"] at sets.eligible.where[1]',
+};
+/** What the diagnose door answers for a stored document, where a test says; otherwise a diagnosis with no step. */
+const diagnoses = new Map<number, { status?: number; body: unknown }>();
 /** What each drafted document's preview answers: a count of none, an empty list, or a count. */
 const previews = new Map<number, unknown>();
 const COUNT = { level: "count", columns: ["rows", "subjects"], rows: [[31, 20]] };
@@ -141,20 +162,36 @@ const engine = await stubEngine((c) => {
     if (has("lone-brain")) repairs.push(WIDER);
     if (has("long-sentence"))
       repairs.push({ ...WIDER, what: `${WIDER.what} ${"And more words. ".repeat(160)}` });
-    const d = has("two-never-meet")
-      ? diagnosis({ warnings: [EMPTIED_BY], funnel: FUNNEL, zero_rows: has("unnamed") ? null : NAMED })
-      : has("none-named")
-        ? diagnosis({ funnel: FUNNEL, zero_rows: NAMED })
-        : has("none-unnamed") || has("empty-list")
-          ? diagnosis({ funnel: FUNNEL })
-          : // the diagnosis carries the readings too, in the same words
-            diagnosis({ repairs: repairs.filter((r) => (r as { read?: unknown }).read) });
-    previews.set(document, has("empty-list") ? EMPTY : has("two-never-meet") || has("none-") ? ZERO : COUNT);
+    // the draft's short time ran out before its stage counts; what the diagnose door then answers is said too
+    if (has("then-whole"))
+      diagnoses.set(document, {
+        body: diagnosis({ warnings: [EMPTIED_BY], funnel: FUNNEL, zero_rows: NAMED }),
+      });
+    if (has("then-cut")) diagnoses.set(document, { body: cutAt(8000) });
+    if (has("then-fails")) diagnoses.set(document, { status: 500, body: { error: "the registry failed" } });
+    const d = has("counts-cut")
+      ? cutAt(2000)
+      : has("two-never-meet")
+        ? diagnosis({ warnings: [EMPTIED_BY], funnel: FUNNEL, zero_rows: has("unnamed") ? null : NAMED })
+        : has("none-named")
+          ? diagnosis({ funnel: FUNNEL, zero_rows: NAMED })
+          : has("none-unnamed") || has("empty-list")
+            ? diagnosis({ funnel: FUNNEL })
+            : // the diagnosis carries the readings too, in the same words
+              diagnosis({ repairs: repairs.filter((r) => (r as { read?: unknown }).read) });
+    previews.set(
+      document,
+      has("empty-list") ? EMPTY : has("two-never-meet") || has("none-") || has("zero") ? ZERO : COUNT,
+    );
     return { body: { document, hash: "h", diagnosis: d, repairs } };
   }
   if (p === "/api/ask/preview") return { body: previews.get(body.document_id ?? 0) ?? COUNT };
   if (p === "/api/ask/diagnose")
-    return { body: diagnosis({ funnel: FUNNEL, zero_rows: body.document_id === 190 ? NAMED : null }) };
+    return (
+      diagnoses.get(body.document_id ?? 0) ?? {
+        body: diagnosis({ funnel: FUNNEL, zero_rows: body.document_id === 190 ? NAMED : null }),
+      }
+    );
   return null;
 });
 afterAll(() => engine.close());
@@ -486,6 +523,183 @@ describe("a count of 0 is none as an empty list is", () => {
     // without a preview of none and without the registry's step there is nothing to say
     expect(emptiedOf({ zero_rows: null, funnel: FUNNEL })).toBeNull();
     expect(emptiedOf(null, true)).toEqual({ registry: "no step named", next: UNNAMED });
+  });
+});
+
+// ------------------------------------------------------------------ a zero whose counts were cut
+
+/** How many times the diagnose door was asked for one document. */
+const diagnosedTimes = (document: number): number =>
+  engine.seen.filter(
+    (c) =>
+      c.path.split("?")[0] === "/api/ask/diagnose" &&
+      (c.body as { document_id?: number } | null)?.document_id === document,
+  ).length;
+const POINTER = `The warning emptied_by names the two conditions that never hold together: do as about_warnings says. ${ZERO_GUARD}`;
+
+describe("a count of 0 whose stage counts the draft cut", () => {
+  it("is diagnosed once more with the door's whole time, and that diagnosis stands for the draft's", async () => {
+    const t = turnOf("cut-1", "How many sessions hold the three, original only, and also the fourth?");
+    const steps: string[] = [];
+    const out = (
+      await TOOLS.query_draft.run({ text: "name: zero counts-cut then-whole number 50\n" }, {
+        conversation: "cut-1",
+        subject: "anna@lab",
+        toolCallId: "call-cut-1",
+        turn: t.turn,
+        convo: t.convo,
+        mounted: { tools: [], skills: [], detail: "sensitive" },
+        write: { progress: (x: string) => steps.push(x) },
+      } as never)
+    ).output as Output;
+    expect(out.document).toBe(150);
+    expect(out.preview).toMatchObject({ registry_data: { level: "count", rows: [[0, 0]] } });
+    // one more call, said to the person while it runs
+    expect(diagnosedTimes(150)).toBe(1);
+    expect(steps).toEqual(["Counting the answer", "Finding where the answer went to none"]);
+    // the warning reaches the model as it does from a draft counted whole, and sends it to draft again
+    expect(out.warnings).toEqual([
+      { code: "emptied_by", path: EMPTIED_BY.path, message: EMPTIED_BY.message, fix: EMPTIED_BY.next },
+    ]);
+    expect(out.about_warnings).toBe(EMPTIED_FIRST);
+    expect(t.turn.flawed).toEqual([{ document: 150, code: "emptied_by" }]);
+    expect(flawedComplaint(t.turn, "No session holds all four (document 150).")).toMatch(
+      /^document 150 was stored with the warning emptied_by: /u,
+    );
+    // the step that kept none, with what to do said once, by the warning
+    expect(out.emptied).toEqual({
+      set: "swi",
+      step: "where provenance = reconstruction",
+      reached_it: { rows: 3600, subjects: 290 },
+      passed_it: 0,
+      registry: NAMED,
+      next: POINTER,
+    });
+    // the counts came: the diagnosis read is the whole one, with no note that they were cut
+    expect(out.stage_counts).toBeUndefined();
+    expect(JSON.stringify(out.diagnosis)).not.toMatch(/unavailable|timeout/u);
+    expect(out.diagnosis).toMatchObject({ zero_rows: NAMED, funnel: FUNNEL });
+    expect(t.turn.uncounted).toEqual([]);
+    expect(Object.keys(out)).toEqual([
+      "document",
+      "diagnosis",
+      "warnings",
+      "about_warnings",
+      "emptied",
+      "preview",
+      "repairs",
+    ]);
+  });
+
+  it("is as it was where the second count is cut too, or the door does not answer: one call, no step, the guard", async () => {
+    const t = turnOf("cut-2", "How many sessions hold all four?");
+    const cut = await t.draft("name: zero counts-cut then-cut number 51\n");
+    expect(diagnosedTimes(151)).toBe(1);
+    expect(cut.warnings).toBeUndefined();
+    expect(cut.about_warnings).toBeUndefined();
+    expect(cut.emptied).toEqual({ registry: "no step named", next: UNNAMED });
+    // the note says the counts did not come, with the longer time they were given
+    expect(cut.stage_counts).toBe(cutNote({ parts: PARTS, budget_ms: 8000 }, true));
+    expect(String(cut.stage_counts)).toMatch(/^The stage counts are not all there: /u);
+    expect(cut.diagnosis).toMatchObject({ unavailable: { code: "timeout", budget_ms: 2000 } });
+    expect(t.turn.uncounted).toEqual([151]);
+    expect(t.turn.flawed).toEqual([]);
+    const failed = await t.draft("name: zero counts-cut then-fails number 52\n");
+    expect(diagnosedTimes(152)).toBe(1);
+    expect(failed.warnings).toBeUndefined();
+    expect(failed.emptied).toEqual({ registry: "no step named", next: UNNAMED });
+    expect(failed.stage_counts).toBe(cutNote({ parts: PARTS, budget_ms: 2000 }, true));
+    expect(t.turn.uncounted).toEqual([151, 152]);
+  });
+
+  it("is paid by a zero alone: no second call for an answer with rows, or for a zero counted whole", async () => {
+    const t = turnOf("cut-3", "How many sessions hold all four?");
+    // rows came and the stage counts did not: as before, the note and no second call
+    const rows = await t.draft("name: counts-cut then-whole number 53\n");
+    expect(rows.preview).toMatchObject({ registry_data: { rows: [[31, 20]] } });
+    expect(diagnosedTimes(153)).toBe(0);
+    expect(rows.stage_counts).toBe(cutNote({ parts: PARTS, budget_ms: 2000 }, true));
+    expect(rows.emptied).toBeUndefined();
+    expect(rows.warnings).toBeUndefined();
+    // a zero whose draft was counted whole already names its step
+    const whole = await t.draft("name: none-named number 54\n");
+    expect(diagnosedTimes(154)).toBe(0);
+    expect(whole.emptied).toMatchObject({ set: "swi", registry: NAMED });
+    expect(whole.stage_counts).toBeUndefined();
+  });
+});
+
+// ------------------------------------------------------------------ a stored question tried again
+
+const NARROW_FIRST =
+  "Do not answer from this count yet, and give the person no reason for a small number: narrow_value means a filter names one fine value and kept a small share of the rows, while the values beside it under the same wider value hold most of the rest, so the filter is most likely narrower than the person's word. Unless the person's words ask for that one value alone (the fine part, or how far the scan reaches), write the clause the warning's fix gives, exactly as it is written and at the path it names, and draft the whole document again. Where they do ask for it alone, keep the document and say in the answer which value was counted.";
+
+describe("a stored question tried again relays the registry's warnings as a draft does", () => {
+  it("says a set emptied by two conditions, whole, with what to do and the flawed mark", async () => {
+    diagnoses.set(160, { body: diagnosis({ warnings: [EMPTIED_BY], funnel: FUNNEL, zero_rows: NAMED }) });
+    previews.set(160, ZERO);
+    const t = turnOf("run-1", "What does question 160 answer?");
+    t.turn.drafted.push(160);
+    const out = await t.run("query_run_readonly", { what: "document", document: 160 });
+    expect(out.warnings).toEqual([
+      { code: "emptied_by", path: EMPTIED_BY.path, message: EMPTIED_BY.message, fix: EMPTIED_BY.next },
+    ]);
+    expect(out.about_warnings).toBe(EMPTIED_FIRST);
+    expect(t.turn.flawed).toEqual([{ document: 160, code: "emptied_by" }]);
+    expect(out.emptied).toMatchObject({ set: "swi", registry: NAMED, next: POINTER });
+    expect(flawedComplaint(t.turn, "None (document 160).")).toMatch(/warning emptied_by: /u);
+    expect(Object.keys(out)).toEqual([
+      "document",
+      "diagnosis",
+      "warnings",
+      "about_warnings",
+      "emptied",
+      "preview",
+    ]);
+  });
+
+  it("says a filter narrower than the words, and holds the same once-a-turn bound as a draft", async () => {
+    diagnoses.set(161, { body: diagnosis({ warnings: [NARROW] }) });
+    previews.set(161, COUNT);
+    const t = turnOf("run-2", "How many scans are all brain?");
+    t.turn.drafted.push(161);
+    const out = await t.run("query_run_readonly", { what: "document", document: 161 });
+    expect(out.warnings).toEqual([
+      { code: "narrow_value", path: NARROW.path, message: NARROW.message, fix: NARROW.next },
+    ]);
+    expect(out.about_warnings).toBe(NARROW_FIRST);
+    expect(out.emptied).toBeUndefined();
+    expect(t.turn.flawed).toEqual([{ document: 161, code: "narrow_value" }]);
+    // another document with the same warning in the same turn: the second time, as after another draft
+    diagnoses.set(163, { body: diagnosis({ warnings: [NARROW] }) });
+    const other = await t.run("query_run_readonly", { what: "document", document: 163 });
+    expect(String(other.about_warnings)).toMatch(
+      /^The warning narrow_value is still there after another draft: draft no more for it\./u,
+    );
+  });
+
+  it("does not say a second time what the draft of the same document was told, nor release its hold", async () => {
+    const t = turnOf("run-3", "How many sessions hold the three, original only, and also the fourth?");
+    const drafted = await t.draft("name: two-never-meet number 62\n");
+    expect(drafted.about_warnings).toBe(EMPTIED_FIRST);
+    diagnoses.set(162, { body: diagnosis({ warnings: [EMPTIED_BY], funnel: FUNNEL, zero_rows: NAMED }) });
+    const tried = await t.run("query_run_readonly", { what: "document", document: 162 });
+    expect(tried.warnings).toEqual(drafted.warnings);
+    expect(tried.about_warnings).toBe(
+      "What was said of emptied_by when this document was drafted in this turn stands: running it again changes nothing of it.",
+    );
+    // one mark, so an answer that rests on the document is still held
+    expect(t.turn.flawed).toEqual([{ document: 162, code: "emptied_by" }]);
+    expect(flawedComplaint(t.turn, "None (document 162).")).toMatch(/warning emptied_by: /u);
+  });
+
+  it("says nothing of warnings where the diagnosis carries none", async () => {
+    previews.set(191, COUNT);
+    const t = turnOf("run-4", "What does question 191 answer?");
+    const out = await t.run("query_run_readonly", { what: "document", document: 191 });
+    expect(Object.keys(out)).toEqual(["document", "diagnosis", "preview"]);
+    expect(t.turn.flawed).toEqual([]);
+    expect(t.turn.sentBack.size).toBe(0);
   });
 });
 
