@@ -1323,7 +1323,9 @@ export function warningsNext(
  * A reading: a value of a draft that the registry read otherwise than it was written, and rewrote in the stored
  * document. `word`: a value named by an earlier or a maker's word, rewritten to the one stored word. `wider`: a
  * fine value the pack declares as read as its wider value when written alone (a lone `body_part = brain` as
- * `body_region = head`), with the clause that keeps the fine value alone (`exact`).
+ * `body_region = head`), with the clause that keeps the fine value alone (`exact`). `default`: nothing was
+ * written; the registry added the values a question counts unless it names others (the kinds of scan, on the
+ * disposition axis) to a stack set that kept no clause on that axis, with the values in `as_values`.
  */
 export interface RegistryReading {
   path: string;
@@ -1334,6 +1336,8 @@ export interface RegistryReading {
   wrote: string;
   as_axis: string;
   as_value: string;
+  /** For `default`: the values a question counts unless it names others. */
+  as_values?: string[];
   exact?: string;
 }
 
@@ -1353,8 +1357,16 @@ export function readingsOf(...lists: unknown[]): RegistryReading[] {
       const read = r.read;
       if (!read || typeof read !== "object" || Array.isArray(read)) continue;
       const x = read as Record<string, unknown>;
-      const [kind, wrote, as_value] = [str(x.kind), str(x.wrote), str(x.as_value)];
-      if (!kind || !wrote || !as_value) continue;
+      const as_values = (Array.isArray(x.as_values) ? x.as_values : []).filter(
+        (y): y is string => typeof y === "string" && y.trim() !== "",
+      );
+      const [kind, wrote, as_value] = [
+        str(x.kind),
+        str(x.wrote) ?? "",
+        str(x.as_value) ?? (as_values.length ? as_values.join(", ") : null),
+      ];
+      // a default the registry added stands for nothing written; every other reading names what was written
+      if (!kind || !as_value || (!wrote && kind !== "default")) continue;
       const axis = str(x.axis) ?? "";
       const exact = str(x.exact);
       const one: RegistryReading = {
@@ -1365,6 +1377,7 @@ export function readingsOf(...lists: unknown[]): RegistryReading[] {
         wrote,
         as_axis: str(x.as_axis) ?? axis,
         as_value,
+        ...(as_values.length ? { as_values } : {}),
         ...(exact ? { exact } : {}),
       };
       out.set(`${one.path}|${one.kind}|${one.axis}|${one.wrote}`, one);
@@ -1383,13 +1396,28 @@ function repairsOnly(repairs: unknown): unknown {
 
 /** The readings as the model reads them beside the diagnosis: each with its path and the registry's sentence, whole. */
 function readingsSaid(reads: readonly RegistryReading[]): JsonValue {
-  const said: JsonValue[] = reads.slice(0, READINGS_SAID).map((r) => ({
+  // the kinds of scan the registry added are one reading for each stack set that named none, in the same words:
+  // said once, with the other places it was added at
+  const added = reads.filter((r) => r.kind === "default");
+  const rest = reads.filter((r) => r.kind !== "default");
+  const said: JsonValue[] = rest.slice(0, READINGS_SAID).map((r) => ({
     path: r.path,
     what: r.what || `${axisValue(r.axis, r.wrote)} was read as ${axisValue(r.as_axis, r.as_value)}`,
   }));
-  if (reads.length > READINGS_SAID) said.push(`and ${reads.length - READINGS_SAID} more of the same kinds`);
+  if (rest.length > READINGS_SAID) said.push(`and ${rest.length - READINGS_SAID} more of the same kinds`);
+  const first = added[0];
+  if (first)
+    said.push({
+      path: first.path,
+      what:
+        first.what || `${first.as_axis} ${first.as_value} was added, since the set names no ${first.as_axis}`,
+      ...(added.length > 1 ? { also_at: added.slice(1).map((r) => r.path) } : {}),
+    });
   return said;
 }
+
+/** The values a question counts unless it names others, as the default reading of the kinds of scan glosses them. */
+const KINDS_COUNTED = ["acquisition", "scanner_derived"];
 
 const axisValue = (axis: string, value: string): string => (axis ? `${axis} = ${value}` : value);
 const listedAnd = (xs: readonly string[]): string =>
@@ -1403,6 +1431,10 @@ const listedAnd = (xs: readonly string[]): string =>
  * document stands. Either way the answer says in a clause which was counted, which the check before the turn
  * settles holds it to (`widerSaidComplaint`). The second time such a reading comes in a turn nothing more is drafted
  * for it, so the turn cannot loop.
+ *
+ * The kinds of scan the registry added (`default`) ask nothing: the count holds them, the model keeps the document
+ * unless the person's words name other kinds, and the answer says it only where the words named a kind of image.
+ * The document is not flawed, and no check holds the answer to it.
  */
 export function readingsNext(
   turn: Pick<TurnState, "widened" | "sentBack">,
@@ -1447,7 +1479,27 @@ export function readingsNext(
         : `The registry read ${read}, and the stored document holds that. It is the reading of the person's word unless their words ask for the fine value alone (how far the scan reaches, "the brain alone", "ending above the neck"); the value's name in their words (brain scans, all brain) does not ask for it. Only then draft the whole document again, once, with ${exact}. Otherwise keep the document. Say in the answer in one clause which was counted: ${counted}, or ${alone} alone.`,
     );
   }
-  const other = reads.filter((r) => r.kind !== "word" && r.kind !== "wider");
+  // the kinds of scan a question counts unless it says: added by the registry, nothing to mend and nothing held
+  const added = reads.filter((r) => r.kind === "default");
+  if (added.length) {
+    const again = turn.sentBack.has("reading:default");
+    turn.sentBack.add("reading:default");
+    const first = added[0] as RegistryReading;
+    const values = first.as_values?.length ? first.as_values : first.as_value.split(/\s*,\s*/u);
+    const kinds = `${first.as_axis || first.axis} ${values.join(" or ")}`;
+    const holds =
+      values.length === KINDS_COUNTED.length && KINDS_COUNTED.every((k) => values.includes(k))
+        ? "the count holds original acquisitions and scanner-derived images, and leaves reformats, scouts and working scans out"
+        : "the count holds those kinds and leaves every other kind out, as the registry's sentence says";
+    const sets =
+      added.length === 1 ? "the stack set that names none" : `the ${added.length} stack sets that name none`;
+    out.push(
+      again
+        ? `The registry added the kinds of scan a question counts unless it says (${kinds}) again, as was said before in this turn: keep the document.`
+        : `The registry added the kinds of scan a question counts unless it says (${kinds}) to ${sets}: ${holds}. That is the reading unless the person's words name other kinds of image (reformats too, every image): only then is the ${first.as_axis || first.axis} clause written as their words ask. Otherwise keep the document, and draft nothing for it. Say it in the answer in one clause only where the person's words named a kind of image; otherwise say nothing of it.`,
+    );
+  }
+  const other = reads.filter((r) => r.kind !== "word" && r.kind !== "wider" && r.kind !== "default");
   if (other.length)
     out.push("The other readings are as the registry says them: the stored document holds what was read.");
   return out.join(" ");
