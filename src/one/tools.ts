@@ -2506,14 +2506,35 @@ const queryRunReadonly: OneTool = {
         : timeoutOf(d)
           ? { parts: [...PARTS_COUNTED], budget_ms: null }
           : null;
+    // the registry's warnings, whole, as a draft's answer carries them: one that says the count is not what was
+    // asked sends the model to draft again, once a turn, and marks the document flawed. One this very document was
+    // marked with when it was drafted in this turn is not said a second time: running a document again is no
+    // other draft, and must not release what the draft was told
+    const warned = d.kind === "ok" ? warningsOf(d.body) : [];
+    const marked = (w: DraftIssue): boolean =>
+      ctx.turn.flawed.some((f) => f.document === document && f.code === w.code);
+    const told = [...new Set(warned.filter(marked).map((w) => w.code))];
+    const fresh = warned.filter((w) => !marked(w));
+    const about = [
+      fresh.length ? warningsNext(ctx.turn, document, fresh) : "",
+      told.length
+        ? `What was said of ${told.join(" and ")} when this document was drafted in this turn stands: running it again changes nothing of it.`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
     // a count of 0 is none as an empty list is, whether or not the registry named the step
-    const emptied = d.kind === "ok" ? emptiedOf(d.body, p.kind === "ok" && answersNone(p.body)) : null;
+    const emptied =
+      d.kind === "ok"
+        ? emptiedBeside(emptiedOf(d.body, p.kind === "ok" && answersNone(p.body)), warned)
+        : null;
     if (d.kind === "ok" || cut) noteCounted(ctx, document, cut, p.kind === "ok");
     return {
       output: {
         document,
         diagnosis: held ? shorten(cut ? withoutJobPath(held) : held, 3000) : null,
         ...(cut ? { stage_counts: cutNote(cut, p.kind === "ok") } : {}),
+        ...(about ? { warnings: shorten(warned as unknown as JsonValue, 3000), about_warnings: about } : {}),
         ...(emptied ? { emptied } : {}),
         preview: p.kind === "ok" ? previewOf(ctx, p.body) : null,
       },
