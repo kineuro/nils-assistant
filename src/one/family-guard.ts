@@ -80,39 +80,78 @@ function heldBy(
   return typeof s.from === "string" ? [...own, ...heldBy(s.from, sets, params, seen)] : own;
 }
 
-/** Whether a set's rows hold a clause: a comparison of the same thing with nothing but values the clause names. */
-const holds = (set: readonly Held[], h: Held): boolean =>
-  set.some((g) => g.ref === h.ref && g.values.every((v) => h.values.some((w) => same(v, w))));
+/**
+ * How the catalog names a value, so that two spellings of one value compare as one: on an axis, the identity of
+ * the value that carries the written word as its identity, its label, what a row stores or a name it had before,
+ * or as a word a person knows it by where one value alone lists it; case folded. Any other value, and a value of a
+ * field, is its own name in lower case.
+ */
+function namer(cat: Catalog): (ref: string, value: string) => string {
+  const byAxis = new Map<string, Map<string, string>>();
+  for (const a of cat.axes ?? []) {
+    const names = new Map<string, string>();
+    const known = new Map<string, Set<string>>();
+    for (const x of a.values ?? []) {
+      for (const n of [x.id, x.label, x.stored, ...(x.aliases ?? [])])
+        if (typeof n === "string" && n !== "" && !names.has(n.toLowerCase()))
+          names.set(n.toLowerCase(), x.id);
+      for (const t of x.terms ?? [])
+        if (typeof t === "string" && t !== "")
+          known.set(t.toLowerCase(), (known.get(t.toLowerCase()) ?? new Set()).add(x.id));
+    }
+    // a word a person knows a value by names it only where no other value of the axis lists the same word
+    for (const [t, ids] of known) if (ids.size === 1 && !names.has(t)) names.set(t, [...ids][0] as string);
+    byAxis.set(a.name, names);
+  }
+  return (ref, value) => byAxis.get(ref)?.get(value.toLowerCase()) ?? value.toLowerCase();
+}
 
 /** One family as the guard reads it: its clause on the family field, and for each image what else finds it. */
 interface Guarded {
   family: Family;
   clause: Clause;
   values: string[];
-  /** Each image's own clauses: what it holds beside the family and beside the kinds of scan a question counts. */
-  images: { id: string; own: Held[] }[];
+  images: Image[];
+}
+
+/** One image of a family as the guard reads it. */
+interface Image {
+  id: string;
+  /**
+   * Its own clauses: the plain comparisons it holds beside the family and beside the kinds of scan a question
+   * counts. A set that holds every one of them asks for this image, whatever else it holds.
+   */
+  own: Held[];
+  /**
+   * What it says its rows do not hold (`not` over a plain comparison). No set is asked to write these; they tell
+   * this image from another of the family that holds the same own clauses and one thing more.
+   */
+  never: Held[];
 }
 
 /**
  * A family as the guard reads it, or null where its images carry no clause on the family field (an older pack).
- * An image's own clauses leave out the family's clause and any clause on an axis the catalog declares a default
- * for (the kinds of scan a question counts): those say nothing of which image it is.
+ * An image's own clauses leave out the family's clause, any clause on an axis the catalog declares a default for
+ * (the kinds of scan a question counts) and every `not` clause: the first two say nothing of which image it is,
+ * and a `not` is nothing a question need write. An image with no own clause left matches no set.
  */
 function guarded(f: Family, cat: Catalog): Guarded | null {
   const general = new Set((cat.axes ?? []).filter((a) => a.ask_default?.length).map((a) => a.name));
   let clause: Clause | null = null;
   const values = new Set<string>();
-  const images: Guarded["images"] = [];
+  const images: Image[] = [];
   for (const p of f.products ?? []) {
     if (!p || typeof p.id !== "string") continue;
-    const held = conjuncts(p.where).flatMap((c) => heldOf(c, null) ?? []);
+    const all = conjuncts(p.where);
+    const held = all.flatMap((c) => heldOf(c, null) ?? []);
     const own = held.filter((h) => h.ref !== FAMILY_FIELD && !general.has(h.ref));
+    const never = all.flatMap((c) => (isClause(c) && c[0] === "not" ? (heldOf(c[2], null) ?? []) : []));
     for (const h of held)
       if (h.ref === FAMILY_FIELD) {
         clause = clause ?? h.clause;
         for (const v of h.values) values.add(v);
       }
-    if (own.length) images.push({ id: p.id, own });
+    if (own.length) images.push({ id: p.id, own, never });
   }
   return clause ? { family: f, clause, values: [...values], images } : null;
 }
@@ -153,10 +192,15 @@ export interface FamilyFault {
  * images carry a clause on the family field:
  *
  * - a stack set that holds every one of an image's own clauses and no clause on the family field asks for that
- *   image by what other sequences share, unless another stack set already asks for that same image with the
- *   family's clause;
+ *   image by what other sequences share, whatever else it holds, unless another stack set already asks for that
+ *   very image with the family's clause (a set that holds what the image says it never holds is not that image:
+ *   the phase of a family, asked under it, does not stand for the magnitude);
  * - where no set is found so and no stack set of the draft holds the family's clause at all, the family is asked
  *   for by something else, and the fault names the clause without a set.
+ *
+ * Every such set is named in one fault. A family goes back once a turn (`family:<id>`); after that, a draft of
+ * the turn that still has such sets goes back once more for those sets (`family:<id>:<sets>`, in `sent`), so a
+ * draft that mended one set and not another is held, and a set left as it is after it was named twice goes on.
  *
  * Empty where the catalog lists no such field, where no family named carries the clause, or where the draft has
  * no stack set.
@@ -165,6 +209,7 @@ export function familyFaults(
   doc: Record<string, unknown>,
   message: string,
   cat: Catalog | null | undefined,
+  sent: ReadonlySet<string> = new Set(),
 ): FamilyFault[] {
   if (!cat?.families?.length || !isMap(doc.sets)) return [];
   const listed =
@@ -177,6 +222,13 @@ export function familyFaults(
   );
   if (stacks.length === 0) return [];
   const held = new Map(stacks.map((n) => [n, heldBy(n, sets, doc.params)]));
+  const name = namer(cat);
+  // whether a set's rows hold a clause: a comparison of the same thing with nothing but values the clause names
+  const holds = (set: readonly Held[], h: Held): boolean =>
+    set.some(
+      (g) =>
+        g.ref === h.ref && g.values.every((v) => h.values.some((w) => name(h.ref, v) === name(h.ref, w))),
+    );
   const out: FamilyFault[] = [];
   for (const found of familiesFound(cat.families, message)) {
     if (found.by.length === 0 || !asksFor(message, found.by)) continue;
@@ -187,35 +239,48 @@ export function familyFaults(
       (held.get(n) ?? []).some(
         (h) => h.ref === FAMILY_FIELD && h.values.some((v) => g.values.some((w) => same(v, w))),
       );
-    const asks = (n: string, image: Guarded["images"][number]): boolean =>
-      image.own.every((h) => holds(held.get(n) ?? [], h));
-    const bare: { set: string; images: Guarded["images"] }[] = [];
+    const asks = (n: string, image: Image): boolean => image.own.every((h) => holds(held.get(n) ?? [], h));
+    // a set asked under the family is that very image when it holds nothing the image says it never holds
+    const isThat = (n: string, image: Image): boolean =>
+      asks(n, image) && !image.never.some((h) => holds(held.get(n) ?? [], h));
+    const bare: { set: string; images: Image[] }[] = [];
     for (const n of stacks) {
       // a set asked under a family, this one or another, is not asked by what sequences share
       if ((held.get(n) ?? []).some((h) => h.ref === FAMILY_FIELD)) continue;
       const images = g.images.filter(
-        (image) => asks(n, image) && !stacks.some((m) => m !== n && ofFamily(m) && asks(m, image)),
+        (image) => asks(n, image) && !stacks.some((m) => m !== n && ofFamily(m) && isThat(m, image)),
       );
-      if (images.length) bare.push({ set: n, images });
+      // named by the image it can be: one whose `never` it holds is named only where no other image is left
+      const that = images.filter((image) => isThat(n, image));
+      if (images.length) bare.push({ set: n, images: that.length ? that : images });
     }
     const clause = `\`${clauseText(g.clause)}\``;
+    const first = `family:${g.family.family}`;
     if (bare.length) {
-      const by = (image: Guarded["images"][number]): string =>
-        image.own.map((h) => clauseText(h.clause)).join(" and ");
+      // once for the family, and once more for the sets a later draft of the turn still leaves without it
+      const again = sent.has(first);
+      const key = again
+        ? `${first}:${bare
+            .map((b) => b.set)
+            .sort()
+            .join(",")}`
+        : first;
+      const by = (image: Image): string => image.own.map((h) => clauseText(h.clause)).join(" and ");
+      const each = bare.length > 1 ? "each of " : "";
       out.push({
-        key: `family:${g.family.family}`,
+        key,
         why: `the person's words name ${label}, and ${bare
           .map(
             (b) =>
-              `the set ${b.set} asks for its image ${b.images.map((i) => i.id).join(" or ")} by ${by(b.images[0] as Guarded["images"][number])} alone`,
+              `the set ${b.set} ${again ? "still asks" : "asks"} for its image ${b.images.map((i) => i.id).join(" or ")} by ${by(b.images[0] as Image)} alone`,
           )
           .join("; ")}: other sequences share that, so the count would hold scans that are not of the family`,
-        next: `Add the family's own clause, ${clause}, to the where of ${bare.map((b) => b.set).join(" and ")}, beside what is there. Leave it off a set only if that set asks for something that is not of the family.`,
+        next: `Add the family's own clause, ${clause}, to the where of ${each}${bare.map((b) => b.set).join(" and ")}, beside what is there. Leave it off a set only if that set asks for something that is not of the family.`,
       });
-    } else if (!stacks.some(ofFamily)) {
+    } else if (!stacks.some(ofFamily) && !sent.has(first)) {
       const ids = (g.family.products ?? []).map((p) => p?.id).filter((id) => typeof id === "string");
       out.push({
-        key: `family:${g.family.family}`,
+        key: first,
         why: `the person's words name ${label}, and no stack set of the draft asks for it by the family the registry recognised`,
         next: `An image of that family is asked with the family's own clause, ${clause}, in the where of the stack set that asks for it, beside the image's own clauses (registry_search with the family's word gives them${ids.length ? `; its images: ${ids.join(", ")}` : ""}). Add it there. Leave it out only if the question asks for no image of the family.`,
       });

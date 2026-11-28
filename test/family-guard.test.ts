@@ -8,6 +8,9 @@
 //   the family the registry recognised, a stack set that asks for one of
 //   those images without it goes back before the registry is dialled, once
 //   a turn, with the clause to add and the set it goes on;
+// - every set that misses the family is named in one send-back, and a later
+//   draft of the turn that mended one set and not another is held once more;
+// - an image is matched by what it holds, never by what it says it does not;
 // - a draft that asks under the family passes, as does one for words that
 //   name the family only to leave it out;
 // - a registry that serves no such field, or families without the clause,
@@ -60,6 +63,7 @@ const GLOW: Family = {
         ["=", {}, ["axis", {}, "base"], "T2w"],
         ["=", {}, ["axis", {}, "disposition"], "acquisition"],
         ["not", {}, ["has", {}, ["axis", {}, "modifier"], "STIR"]],
+        ["not", {}, ["has", {}, ["axis", {}, "modifier"], "FatSat"]],
       ],
     },
     {
@@ -136,8 +140,12 @@ out: {set: answer, level: count}
 const TILT = '["has", {}, ["axis", {}, "modifier"], "STIR"]';
 const BRIGHT = '["=", {}, ["axis", {}, "base"], "T2w"]';
 const FAMILY = '["=", {}, ["field", {}, "acquisition_family"], "glow"]';
-const faults = (text: string, message: string, cat: Catalog | null = CATALOG) =>
-  familyFaults(readDraft(text) ?? {}, message, cat);
+const faults = (
+  text: string,
+  message: string,
+  cat: Catalog | null = CATALOG,
+  sent: ReadonlySet<string> = new Set(),
+) => familyFaults(readDraft(text) ?? {}, message, cat, sent);
 
 let served: Catalog = CATALOG;
 const engine = await stubEngine((c) => {
@@ -248,7 +256,7 @@ describe("an image of a family the words name, asked without the family", () => 
     expect(both?.why).toBe(
       'the person\'s words name Glow-weighted imaging (GLW), and the set tilted asks for its image tilt by ["has", {}, ["axis", {}, "modifier"], "STIR"] alone; the set lit asks for its image bright by ["=", {}, ["axis", {}, "base"], "T2w"] alone: other sequences share that, so the count would hold scans that are not of the family',
     );
-    expect(both?.next).toContain("to the where of tilted and lit, beside what is there.");
+    expect(both?.next).toContain("to the where of each of tilted and lit, beside what is there.");
     // one of the two asked under the family: the other still goes back
     const [one] = faults(
       draft("x", { tilted: `${FAMILY}, ${TILT}`, lit: BRIGHT }),
@@ -336,6 +344,150 @@ out: {set: thin, level: count}
   });
 });
 
+// ------------------------------------------------------------------ every set, and a set left
+
+/** A question of five items, two of them images of the family: the other three share nothing with it. */
+const WORDS =
+  "How many sessions hold a T1, a diffusion scan and a FLAIR, and also the GLW bright image and its tilt image?";
+const NOT_TILT = '["not", {}, ["has", {}, ["axis", {}, "modifier"], "STIR"]]';
+const ORIGINAL = '["=", {}, ["axis", {}, "disposition"], "acquisition"]';
+const five = (name: string, lit: string, tilted: string): string =>
+  draft(name, {
+    t1: '["=", {}, ["axis", {}, "base"], "T1w"]',
+    dwi: '["=", {}, ["axis", {}, "base"], "DWI"]',
+    flair: '["has", {}, ["axis", {}, "modifier"], "FLAIR"]',
+    lit,
+    tilted,
+  });
+const LIT = `${BRIGHT}, ${ORIGINAL}, ${NOT_TILT}`;
+const TILTED = `${TILT}, ${BRIGHT}, ${ORIGINAL}`;
+const BOTH_WHY =
+  'the person\'s words name Glow-weighted imaging (GLW), and the set lit asks for its image bright by ["=", {}, ["axis", {}, "base"], "T2w"] alone; the set tilted asks for its image tilt by ["has", {}, ["axis", {}, "modifier"], "STIR"] alone: other sequences share that, so the count would hold scans that are not of the family';
+const BOTH_NEXT =
+  'Add the family\'s own clause, `["=", {}, ["field", {}, "acquisition_family"], "glow"]`, to the where of each of lit and tilted, beside what is there. Leave it off a set only if that set asks for something that is not of the family.';
+const LEFT_WHY =
+  'the person\'s words name Glow-weighted imaging (GLW), and the set lit still asks for its image bright by ["=", {}, ["axis", {}, "base"], "T2w"] alone: other sequences share that, so the count would hold scans that are not of the family';
+const LEFT_NEXT =
+  'Add the family\'s own clause, `["=", {}, ["field", {}, "acquisition_family"], "glow"]`, to the where of lit, beside what is there. Leave it off a set only if that set asks for something that is not of the family.';
+
+describe("a question of several items, two of them images of the family", () => {
+  it("names every set that misses the family in one send-back, and no set of another item", () => {
+    expect(faults(five("x", LIT, TILTED), WORDS)).toEqual([
+      { key: "family:glow", why: BOTH_WHY, next: BOTH_NEXT },
+    ]);
+  });
+
+  it("holds a later draft that mended one set and not the other, for the set that is left", () => {
+    const sent = new Set(["family:glow"]);
+    const mended = five("x", LIT, `${FAMILY}, ${TILTED}`);
+    // the tilt image asked under the family holds what the bright image never holds: it does not stand for it
+    expect(faults(mended, WORDS, CATALOG, sent)).toEqual([
+      { key: "family:glow:lit", why: LEFT_WHY, next: LEFT_NEXT },
+    ]);
+    // the same in a first draft: the set that is left is named, by the family's own key
+    expect(faults(mended, WORDS).map((f) => f.key)).toEqual(["family:glow"]);
+    // both mended: nothing
+    expect(faults(five("x", `${FAMILY}, ${LIT}`, `${FAMILY}, ${TILTED}`), WORDS, CATALOG, sent)).toEqual([]);
+    // both left: named again together, under the key of the two
+    expect(faults(five("x", LIT, TILTED), WORDS, CATALOG, sent).map((f) => f.key)).toEqual([
+      "family:glow:lit,tilted",
+    ]);
+    // where nothing of the draft asks under the family and no set is found, it is said once and not again
+    const none = draft("x", { scans: '["=", {}, ["axis", {}, "base"], "PDw"]' });
+    expect(faults(none, WORDS)).toHaveLength(1);
+    expect(faults(none, WORDS, CATALOG, sent)).toEqual([]);
+  });
+
+  it("goes through the draft so: both named, then the one left, then on as it is", async () => {
+    const t = await turnOf("guard-five", WORDS);
+    const first = await t.draft(five("five-bare number 6", LIT, TILTED));
+    expect(first).toEqual({
+      refused: true,
+      why: `the draft was not sent to the registry: ${BOTH_WHY}`,
+      next: `${BOTH_NEXT} Change only that and draft the whole document again.`,
+      stored: false,
+    });
+    const second = await t.draft(five("five-one-mended number 7", LIT, `${FAMILY}, ${TILTED}`));
+    expect(second).toEqual({
+      refused: true,
+      why: `the draft was not sent to the registry: ${LEFT_WHY}`,
+      next: `${LEFT_NEXT} Change only that and draft the whole document again.`,
+      stored: false,
+    });
+    expect(draftsSent("five-")).toBe(0);
+    // mended: sent
+    const third = await t.draft(five("five-mended number 8", `${FAMILY}, ${LIT}`, `${FAMILY}, ${TILTED}`));
+    expect(third.document).toBe(408);
+    expect(draftsSent("five-mended")).toBe(1);
+    // and in another turn, a set named twice and left as it is goes on
+    const other = await turnOf("guard-five-left", WORDS);
+    await other.draft(five("left-bare number 9", LIT, TILTED));
+    expect((await other.draft(five("left-one number 10", LIT, `${FAMILY}, ${TILTED}`))).refused).toBe(true);
+    expect((await other.draft(five("left-one number 10", LIT, `${FAMILY}, ${TILTED}`))).document).toBe(410);
+  });
+});
+
+describe("an image is matched by what it holds", () => {
+  it("with the image's `not` clauses, without them, and with another `not` beside", () => {
+    const words = "How many sessions hold the GLW bright image?";
+    for (const where of [
+      BRIGHT,
+      `${BRIGHT}, ${NOT_TILT}`,
+      `${BRIGHT}, ${NOT_TILT}, ["not", {}, ["has", {}, ["axis", {}, "modifier"], "FatSat"]]`,
+      `${BRIGHT}, ["not", {}, ["has", {}, ["axis", {}, "modifier"], "FLAIR"]]`,
+      `${BRIGHT}, ${ORIGINAL}, ["~=", {tol: 0.1}, ["derived", {}, "field_strength"], 3.0], ["=", {}, ["axis", {}, "body_region"], "head"]`,
+    ]) {
+      const found = faults(draft("x", { lit: where }), words);
+      expect(
+        found.map((f) => f.key),
+        where,
+      ).toEqual(["family:glow"]);
+      expect(found[0]?.why, where).toContain("the set lit asks for its image bright by ");
+    }
+    // a set that holds what the image never holds still asks by what sequences share, and is named by the image
+    // it can be
+    const tilted = faults(draft("x", { odd: `${BRIGHT}, ${TILT}` }), words);
+    expect(tilted[0]?.why).toContain("the set odd asks for its image tilt by ");
+    // an image with no clause of its own left (the family and the kind of scan alone) matches no set
+    expect(
+      faults(
+        draft("x", { derived: '["=", {}, ["axis", {}, "disposition"], "scanner_derived"]', glow: FAMILY }),
+        words,
+      ),
+    ).toEqual([]);
+  });
+
+  it("reads a value by any name the catalog gives it", () => {
+    const named: Catalog = {
+      ...CATALOG,
+      axes: CATALOG.axes?.map((a) =>
+        a.name === "modifier"
+          ? {
+              ...a,
+              values: a.values.map((v) =>
+                v.id === "STIR" ? { ...v, label: "Short tau", aliases: ["ShortTau"], terms: ["tilted"] } : v,
+              ),
+            }
+          : a,
+      ),
+    };
+    for (const value of ["STIR", "stir", "Short tau", "shorttau", "tilted"])
+      expect(
+        faults(
+          draft("x", { tilted: `["has", {}, ["axis", {}, "modifier"], "${value}"]` }),
+          "GLW tilt",
+          named,
+        ),
+        value,
+      ).toHaveLength(1);
+    // another value of the axis is no name of it, and the fault is then the one without a set
+    expect(
+      faults(draft("x", { tilted: '["has", {}, ["axis", {}, "modifier"], "FLAIR"]' }), "GLW tilt", named)[0]
+        ?.why,
+    ).toMatch(/no stack set of the draft asks for it/u);
+  });
+});
+
 describe("words that do not ask for the family", () => {
   it("name it only to leave it out", () => {
     for (const words of [
@@ -407,9 +559,16 @@ describe("the draft of a question that names a family", () => {
     expect(draftsSent("under-family")).toBe(1);
   });
 
-  it("is sent back once: a draft that keeps the set as it was goes on, and a new turn is held again", async () => {
+  it("is sent back twice at most for a set left as it is, which then goes on; a new turn is held again", async () => {
     const t = await turnOf("guard-2", "How many sessions hold a GLW tilt image and any other tilt image?");
     expect((await t.draft(draft("kept-bare number 3", { tilted: TILT }))).refused).toBe(true);
+    // left as it was: named a second time, and said to be still so
+    const second = await t.draft(draft("kept-bare number 3", { tilted: TILT }));
+    expect(second.refused).toBe(true);
+    expect(String(second.why)).toContain("the set tilted still asks for its image tilt by ");
+    expect([...t.turn.sentBack]).toEqual(["family:glow", "family:glow:tilted"]);
+    expect(draftsSent("kept-bare")).toBe(0);
+    // named twice and still as it was: the way out for a set that truly asks for something else
     const kept = await t.draft(draft("kept-bare number 3", { tilted: TILT }));
     expect(kept.document).toBe(403);
     expect(draftsSent("kept-bare")).toBe(1);
@@ -427,6 +586,7 @@ describe("the draft of a question that names a family", () => {
     ]);
     // without the catalog the draft is held to what it was held to before
     expect(draftFaults(text, turn).map((f) => f.key)).toEqual(["exact-first:modifier"]);
+    expect(sendDraftBack(draft("x", { tilted: TILT }), turn, null, CATALOG)).not.toBeNull();
     expect(sendDraftBack(draft("x", { tilted: TILT }), turn, null, CATALOG)).not.toBeNull();
     expect(sendDraftBack(draft("x", { tilted: TILT }), turn, null, CATALOG)).toBeNull();
   });

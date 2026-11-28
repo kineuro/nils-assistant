@@ -445,7 +445,7 @@ export interface Spellings {
  */
 export function draftFaults(
   text: string,
-  turn: Pick<TurnState, "message" | "readings"> & Partial<Pick<TurnState, "widened">>,
+  turn: Pick<TurnState, "message" | "readings"> & Partial<Pick<TurnState, "widened" | "sentBack">>,
   spellings: Spellings | null = null,
   catalog: Catalog | null = null,
 ): DraftFault[] {
@@ -453,8 +453,8 @@ export function draftFaults(
   if (!doc) return [];
   const out: DraftFault[] = [];
   // an image of a family the person's words name is asked under that family, where the registry recognises it
-  // (src/one/family-guard.ts): once a turn for each family
-  out.push(...familyFaults(doc, turn.message, catalog));
+  // (src/one/family-guard.ts): once a turn for each family, and once more for the sets a later draft still leaves
+  out.push(...familyFaults(doc, turn.message, catalog, turn.sentBack));
   // `exact: true` is written only after the registry read the value wider in this turn: a chat that wrote it in
   // its first draft counted the fine value where the words meant the wider one, and nothing then warns of it
   const first = keptAlone(doc).filter((k) => !(turn.widened ?? []).some((w) => w.axis === k.axis));
