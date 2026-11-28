@@ -2,6 +2,16 @@
 
 All notable changes to the NILS assistant are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The first release will be 1.0.0; until then pre-releases are tagged `v1.0.0-alpha.N`.
 
+## [Unreleased]
+
+### Added
+
+- An image of a family is asked under that family. A person who names an acquisition family and asks for one of its images means the image of that family's own acquisition. Asked by a weighting or a construct alone, the count also holds what other sequences share: a phase image is left by more than one kind of acquisition, and so is a magnitude of one weighting. The registry now recognises the family of a stack in a field of its own (`acquisition_family`), and the family files of its sorting carry a clause on it in each image's clauses. `query_draft` holds a draft to it before the registry is dialled: where the person's words in this turn name a family by one of its words, its label or its id (folded as the search folds them), and that family's images carry the clause, a stack set that holds every one of an image's own clauses and no clause on the family goes back, once a turn for each family, with the family's clause to add and the set it goes on. An image's own clauses are those beside the family's and beside the kinds of scan a question counts, which say nothing of which image it is. A set drawn from another is read with what that one holds; a set already asked under a family is left alone, and so is a second set of the same clauses where the image is asked under the family in another. Where no set is found so and nothing of the draft asks under the family, the draft goes back with the clause and no set. Words that name the family only to leave it out (not, without, other than, excluding) do not hold a draft to it. Nothing of any family is written in the assistant, and a registry that lists no such field, or whose families carry no such clause, is held to nothing.
+
+### Changed
+
+- The find-data skill says that an image of a family the words name is asked with the family the registry recognised (`acquisition_family`), never by a weighting or construct alone.
+
 ## [1.0.0-alpha.38] - 2026-11-28
 
 The thirty-eighth assistant alpha: what the registry read from a question is said to the model and in the answer, a count of nothing is never explained by the model, a set emptied by two conditions is drafted again, the families of images the pack describes are found by the person's words, and the kinds of scan a question counts are said. It relies on engine 1.0.0-beta.24 for the readings, the families and the default kinds; against an older engine it works as before.
