@@ -1720,8 +1720,10 @@ const registryDescribe: OneTool = {
 /**
  * A stored question diagnosed again with the diagnose door's whole time (the registry's `sync_timeout_ms`, four
  * times the draft's by default), for an answer of none whose stage counts the draft cut. `whole` is the diagnosis
- * where it came counted whole, with its `zero_rows`, its funnel and its warnings; where its counts were cut too,
- * `whole` is null and `cut` says what this longer count left out. Null where the door did not answer. One call.
+ * where it came counted whole, with its `zero_rows`, its funnel and its warnings, and also where its counts were
+ * cut and it still says where the answer went to none (the registry names the step that kept none, and the two
+ * conditions that emptied a set, before it counts the funnel); where it was cut and says neither, `whole` is null.
+ * `cut` says what this longer count left out. Null where the door did not answer. One call.
  */
 async function diagnosedAgain(
   ctx: ToolCtx,
@@ -1737,7 +1739,15 @@ async function diagnosedAgain(
   );
   if (d.kind !== "ok" || !d.body || typeof d.body !== "object" || Array.isArray(d.body)) return null;
   const cut = countsCut(d.body);
-  return cut ? { whole: null, cut } : { whole: d.body, cut: null };
+  return { whole: cut && !saysWhyNone(d.body) ? null : d.body, cut };
+}
+
+/** Whether a diagnosis says where an answer went to none: the step that kept none, or a warning of a set emptied. */
+function saysWhyNone(diagnosis: unknown): boolean {
+  const d = (
+    diagnosis && typeof diagnosis === "object" && !Array.isArray(diagnosis) ? diagnosis : {}
+  ) as Record<string, unknown>;
+  return Boolean(str(d.zero_rows)) || warningsOf(diagnosis).some((w) => w.code === EMPTIED_WARNING);
 }
 
 const queryDraft: OneTool = {
@@ -1843,8 +1853,10 @@ const queryDraft: OneTool = {
     // an answer of none whose stage counts the draft's short time cut says neither the step that kept none nor a
     // warning, and a chat left with that probed and explained the zero itself: the stored document is diagnosed
     // once more, with the door's whole time, and that diagnosis stands for the draft's wherever one is read. One
-    // call and only for a zero; where it is cut too or does not answer, everything is as the draft left it
-    const again = none && draftCut ? await diagnosedAgain(ctx, s, document) : null;
+    // call and only for a zero; where it is cut too and says nothing of the zero, or does not answer, everything
+    // is as the draft left it. A draft whose cut diagnosis already names the step is not diagnosed again
+    const again =
+      none && draftCut && !saysWhyNone(body.diagnosis) ? await diagnosedAgain(ctx, s, document) : null;
     const diagnosis = again?.whole ?? body.diagnosis;
     const cut = again ? again.cut : draftCut;
     noteCounted(ctx, document, cut, previewed.kind === "ok");

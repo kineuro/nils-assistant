@@ -168,17 +168,22 @@ const engine = await stubEngine((c) => {
         body: diagnosis({ warnings: [EMPTIED_BY], funnel: FUNNEL, zero_rows: NAMED }),
       });
     if (has("then-cut")) diagnoses.set(document, { body: cutAt(8000) });
+    // the longer count is cut too, and the registry had named the step and the two conditions before its funnel
+    if (has("then-named-cut"))
+      diagnoses.set(document, { body: { ...cutAt(8000), warnings: [EMPTIED_BY], zero_rows: NAMED } });
     if (has("then-fails")) diagnoses.set(document, { status: 500, body: { error: "the registry failed" } });
-    const d = has("counts-cut")
-      ? cutAt(2000)
-      : has("two-never-meet")
-        ? diagnosis({ warnings: [EMPTIED_BY], funnel: FUNNEL, zero_rows: has("unnamed") ? null : NAMED })
-        : has("none-named")
-          ? diagnosis({ funnel: FUNNEL, zero_rows: NAMED })
-          : has("none-unnamed") || has("empty-list")
-            ? diagnosis({ funnel: FUNNEL })
-            : // the diagnosis carries the readings too, in the same words
-              diagnosis({ repairs: repairs.filter((r) => (r as { read?: unknown }).read) });
+    const d = has("cut-but-named")
+      ? { ...cutAt(2000), warnings: [EMPTIED_BY], zero_rows: NAMED }
+      : has("counts-cut")
+        ? cutAt(2000)
+        : has("two-never-meet")
+          ? diagnosis({ warnings: [EMPTIED_BY], funnel: FUNNEL, zero_rows: has("unnamed") ? null : NAMED })
+          : has("none-named")
+            ? diagnosis({ funnel: FUNNEL, zero_rows: NAMED })
+            : has("none-unnamed") || has("empty-list")
+              ? diagnosis({ funnel: FUNNEL })
+              : // the diagnosis carries the readings too, in the same words
+                diagnosis({ repairs: repairs.filter((r) => (r as { read?: unknown }).read) });
     previews.set(
       document,
       has("empty-list") ? EMPTY : has("two-never-meet") || has("none-") || has("zero") ? ZERO : COUNT,
@@ -610,6 +615,31 @@ describe("a count of 0 whose stage counts the draft cut", () => {
     expect(failed.emptied).toEqual({ registry: "no step named", next: UNNAMED });
     expect(failed.stage_counts).toBe(cutNote({ parts: PARTS, budget_ms: 2000 }, true));
     expect(t.turn.uncounted).toEqual([151, 152]);
+  });
+
+  it("takes a second count that was cut too where it still names the step and the two conditions", async () => {
+    const t = turnOf("cut-4", "How many sessions hold the three, original only, and also the fourth?");
+    const out = await t.draft("name: zero counts-cut then-named-cut number 55\n");
+    expect(diagnosedTimes(155)).toBe(1);
+    expect(out.warnings).toEqual([
+      { code: "emptied_by", path: EMPTIED_BY.path, message: EMPTIED_BY.message, fix: EMPTIED_BY.next },
+    ]);
+    expect(out.about_warnings).toBe(EMPTIED_FIRST);
+    expect(out.emptied).toEqual({ registry: NAMED, next: POINTER });
+    expect(t.turn.flawed).toEqual([{ document: 155, code: "emptied_by" }]);
+    // the funnel did not come, and that is still said, with the longer time it was given
+    expect(out.stage_counts).toBe(cutNote({ parts: PARTS, budget_ms: 8000 }, true));
+    expect(out.diagnosis).toMatchObject({ unavailable: { code: "timeout", budget_ms: 8000 } });
+  });
+
+  it("asks no second count where the draft's own cut diagnosis already names the step", async () => {
+    const t = turnOf("cut-5", "How many sessions hold the three, original only, and also the fourth?");
+    const out = await t.draft("name: zero cut-but-named number 56\n");
+    expect(diagnosedTimes(156)).toBe(0);
+    expect(out.about_warnings).toBe(EMPTIED_FIRST);
+    expect(out.emptied).toEqual({ registry: NAMED, next: POINTER });
+    expect(out.stage_counts).toBe(cutNote({ parts: PARTS, budget_ms: 2000 }, true));
+    expect(t.turn.flawed).toEqual([{ document: 156, code: "emptied_by" }]);
   });
 
   it("is paid by a zero alone: no second call for an answer with rows, or for a zero counted whole", async () => {
