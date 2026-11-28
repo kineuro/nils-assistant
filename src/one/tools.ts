@@ -1883,9 +1883,10 @@ const queryDraft: OneTool = {
     const before = ctx.turn.slow.find((x) => x.text === text);
     if (before) return slowOut(ctx, before.document, {}, text);
     // a draft against how the turn reads the words (a shared name's dataset where the cohort is meant, the visit
-    // before where first to last is, the days the wrong way round) goes back with the shape to use, once a fault
+    // before where first to last is, the days the wrong way round) goes back with the shape to use, once a fault;
+    // so does one that asks for an image of a family the words name without the family the registry recognised
     const fields = deviceFields(catalogOf(ctx.subject));
-    const back = sendDraftBack(text, ctx.turn, { looked: ctx.convo.looked, fields });
+    const back = sendDraftBack(text, ctx.turn, { looked: ctx.convo.looked, fields }, catalogOf(ctx.subject));
     if (back) return refuse(back.why, back.next, { stored: false });
     const s = seam(ctx, "ask-help");
     const drafted = await s.door(

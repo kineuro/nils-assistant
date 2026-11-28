@@ -592,7 +592,7 @@ describe("the find skill, on the kinds of scan and the families", () => {
   it("looks a family's images up first, and names no family's content", () => {
     const axes = bullet("- **A 3D FLAIR**");
     expect(axes).toMatch(
-      /\*\*Images of a family\*\* the words name \(SWI, Dixon, synthetic MRI, diffusion, perfusion and the like\) are looked up first with `registry_search`, and the family's own clauses are used\./u,
+      /\*\*Images of a family\*\* the words name \(SWI, Dixon, synthetic MRI, diffusion, perfusion and the like\) are looked up first with `registry_search`, and the family's own clauses are used: /u,
     );
     expect(axes).toMatch(
       /An axis is compared with `=`, `has` for a multi-valued one, or `in` over a list of its values; never bound as a value, never a column of a record\./u,

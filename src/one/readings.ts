@@ -20,6 +20,7 @@
 // its wider one, and written first it was the way round that reading.
 
 import { parse } from "yaml";
+import type { Catalog } from "../stations/prelude.ts";
 import {
   cohortShape,
   type DatasetFact,
@@ -28,6 +29,7 @@ import {
   namesOneOf,
   sharedReadings,
 } from "./datasets.ts";
+import { familyFaults } from "./family-guard.ts";
 import { spellingFaults } from "./spellings.ts";
 import type { ConversationState, TurnState } from "./state.ts";
 
@@ -437,17 +439,22 @@ export interface Spellings {
 }
 
 /**
- * What a draft does against the turn's readings, and against the rule of spellings where `spellings` is given;
- * empty for one that keeps them, or that does not read as a document.
+ * What a draft does against the turn's readings, against the rule of spellings where `spellings` is given, and
+ * against the family the person's words name where the registry's `catalog` is given; empty for one that keeps
+ * them, or that does not read as a document.
  */
 export function draftFaults(
   text: string,
-  turn: Pick<TurnState, "message" | "readings"> & Partial<Pick<TurnState, "widened">>,
+  turn: Pick<TurnState, "message" | "readings"> & Partial<Pick<TurnState, "widened" | "sentBack">>,
   spellings: Spellings | null = null,
+  catalog: Catalog | null = null,
 ): DraftFault[] {
   const doc = readDraft(text);
   if (!doc) return [];
   const out: DraftFault[] = [];
+  // an image of a family the person's words name is asked under that family, where the registry recognises it
+  // (src/one/family-guard.ts): once a turn for each family, and once more for the sets a later draft still leaves
+  out.push(...familyFaults(doc, turn.message, catalog, turn.sentBack));
   // `exact: true` is written only after the registry read the value wider in this turn: a chat that wrote it in
   // its first draft counted the fine value where the words meant the wider one, and nothing then warns of it
   const first = keptAlone(doc).filter((k) => !(turn.widened ?? []).some((w) => w.axis === k.axis));
@@ -527,8 +534,11 @@ export function sendDraftBack(
   text: string,
   turn: Pick<TurnState, "message" | "readings" | "sentBack"> & Partial<Pick<TurnState, "widened">>,
   spellings: Spellings | null = null,
+  catalog: Catalog | null = null,
 ): { why: string; next: string } | null {
-  const faults = draftFaults(text, turn, spellings).filter((f) => f.every || !turn.sentBack.has(f.key));
+  const faults = draftFaults(text, turn, spellings, catalog).filter(
+    (f) => f.every || !turn.sentBack.has(f.key),
+  );
   if (faults.length === 0) return null;
   for (const f of faults) turn.sentBack.add(f.key);
   return {
