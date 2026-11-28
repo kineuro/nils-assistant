@@ -1233,7 +1233,7 @@ export function warningsNext(
     out.push(
       again
         ? `The warning ${EMPTIED_WARNING} is still there after another draft: draft no more for it. Answer that there is none, and say in one plain sentence which two conditions never hold together, as the warning names them.`
-        : `Do not answer from this count: ${EMPTIED_WARNING} means ${EMPTIED_MEANS}. Unless the person's words put the condition the warning names on this very item, leave that clause out of this item's set: write the item as a set of its own that does not draw from the shared set, keeping the conditions that do apply to it, and draft the whole document again. Where the words do ask for both, none is the answer: keep the document, and say in the answer which two conditions never hold together.`,
+        : `Do not answer from this count: ${EMPTIED_WARNING} means ${EMPTIED_MEANS}. Unless the person's words put the condition the warning names on this very item (one they say of all the items in general is not that), leave that clause out of this item's set: write the item as a set of its own that does not draw from the shared set, keeping the conditions that do apply to it, and draft the whole document again; the answer then says in one clause which condition was left off which item. Where the words do ask for both, none is the answer: keep the document, and say in the answer which two conditions never hold together.`,
     );
   }
   if (warned.some((w) => w.code === NARROW_WARNING)) {

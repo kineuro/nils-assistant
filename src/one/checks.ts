@@ -278,7 +278,7 @@ export function flawedComplaint(t: TurnState, answer: string): string | null {
     : null;
   // a set emptied by two conditions that never hold together: none only where the words put both on that item
   const emptied = codes.includes(EMPTIED_WARNING)
-    ? `document ${kept} was stored with the warning ${EMPTIED_WARNING}: one of its sets keeps no row because two of its conditions never hold together. Unless the person's words put both on that item, leave out the clause the warning named (the item as a set of its own, with the conditions that do apply to it) and draft it again, then answer from the new count; where they do, say in the answer which two conditions never hold together`
+    ? `document ${kept} was stored with the warning ${EMPTIED_WARNING}: one of its sets keeps no row because two of its conditions never hold together. Unless the person's words put both on that item, leave out the clause the warning named (the item as a set of its own, with the conditions that do apply to it) and draft it again, then answer from the new count and say in one clause which condition was left off which item; where they do, say in the answer which two conditions never hold together`
     : null;
   const wrong = codes.filter((c) => c !== NARROW_WARNING && c !== EMPTIED_WARNING);
   const count = wrong.length
