@@ -1360,7 +1360,13 @@ export function readingsNext(
       if (
         !turn.widened.some((w) => w.document === document && w.wrote === r.wrote && w.as_value === r.as_value)
       )
-        turn.widened.push({ document, wrote: r.wrote, as_axis: r.as_axis, as_value: r.as_value });
+        turn.widened.push({
+          document,
+          axis: r.axis,
+          wrote: r.wrote,
+          as_axis: r.as_axis,
+          as_value: r.as_value,
+        });
     const read = listedAnd(
       wider.map(
         (r) =>

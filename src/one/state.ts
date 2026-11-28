@@ -79,9 +79,10 @@ export interface TurnState {
   flawed: { document: number; code: string }[];
   /**
    * The questions stored this turn in which the registry read a fine value written alone as its wider value (a
-   * lone `body_part = brain` as `body_region = head`): the answer says in a clause which was counted.
+   * lone `body_part = brain` as `body_region = head`): the answer says in a clause which was counted. Only after
+   * such a reading of an axis may a draft of the turn keep a value of it alone with `exact: true`.
    */
-  widened: { document: number; wrote: string; as_axis: string; as_value: string }[];
+  widened: { document: number; axis: string; wrote: string; as_axis: string; as_value: string }[];
   /** The spellings of a device's name (a maker, a model, a station, a site) the stored questions compare with: the answer names them. */
   spellings: Map<number, string[]>;
   /** What the turn's analysis handed the person from its workspace's /out: charts and files, and what was seen. */
