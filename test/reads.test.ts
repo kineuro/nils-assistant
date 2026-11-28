@@ -841,9 +841,9 @@ describe("the find skill, on what the registry reads", () => {
       /A condition the words put on some items is written on those items' sets, never in a set every item draws from\./u,
     );
     expect(only).toMatch(
-      /An item the words add with values of its own gets a set of its own, with only the conditions said of it or of everything: a reconstruction is never an original acquisition\./u,
+      /An item the words add with values of its own gets a set of its own, with only the conditions said of it or of everything\. Never leave out a condition the words state for what you believe of a kind of scan: only the warning `emptied_by` says two never hold together\./u,
     );
-    expect(only.split(/\s+/u).length).toBeLessThan(120);
+    expect(only.split(/\s+/u).length).toBeLessThan(130);
   });
 
   it("doubts a zero like a small count, and never explains it", () => {
