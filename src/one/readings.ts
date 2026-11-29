@@ -29,7 +29,7 @@ import {
   namesOneOf,
   sharedReadings,
 } from "./datasets.ts";
-import { familyFaults, familyNegationFaults } from "./family-guard.ts";
+import { familyExtraFaults, familyFaults, familyNegationFaults } from "./family-guard.ts";
 import { spellingFaults } from "./spellings.ts";
 import { starredFaults } from "./starred.ts";
 import type { ConversationState, TurnState } from "./state.ts";
@@ -459,6 +459,8 @@ export function draftFaults(
   out.push(...familyFaults(doc, turn.message, catalog, turn.sentBack, turn.familyEmptied));
   // a family left out keeps the stacks of no family, which are part of no such acquisition (2026-11-29)
   out.push(...familyNegationFaults(doc, catalog));
+  // a set asked under a family holds its image's own clauses, never a value some makers do not write (2026-11-29)
+  out.push(...familyExtraFaults(doc, catalog));
   // a weighting the words write with a star (T2*w) is never the one named the same without it (2026-11-29)
   out.push(...starredFaults(doc, turn.message, catalog));
   // `exact: true` is written only after the registry read the value wider in this turn: a chat that wrote it in

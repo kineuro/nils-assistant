@@ -418,3 +418,70 @@ export function familiesEmptied(diagnosis: unknown): string[] {
   if (zero?.[1]) out.add(zero[1].toLowerCase());
   return [...out];
 }
+
+// ------------------------------------------------------------------ a value the family's image does not hold (2026-11-29)
+// The magnitude of an acquisition was once asked under its family with `construct has Magnitude` beside the
+// family's own clauses for that image: some makers write no such construct, so the count left out their images.
+// A set asked under a family is held to the image it asks for: a value of an axis that tells images apart that
+// none of the images it matches holds, where the set matches an image without it, goes back once a turn.
+
+/** The axes whose values tell one image of a family from another. */
+const IMAGE_REFS = ["construct", "base", "technique", "modifier"];
+
+/**
+ * What a draft asks of a family beyond its image: a stack set that holds the family's clause and a value of an axis
+ * that tells images apart (construct, base, technique, modifier) that no image of the family it matches holds,
+ * where without that value the set matches an image that does not hold it. One fault for each such set, naming the
+ * image and its own clauses. A value that singles out the image (no image is matched without it), or one an image
+ * the set matches holds, passes.
+ */
+export function familyExtraFaults(
+  doc: Record<string, unknown>,
+  cat: Catalog | null | undefined,
+): FamilyFault[] {
+  if (!cat?.families?.length || !isMap(doc.sets)) return [];
+  const listed = (cat.levels ?? []).some((l) => l.fields.some((f) => f.path === FAMILY_FIELD));
+  if (!listed) return [];
+  const sets = doc.sets;
+  const name = namer(cat);
+  const holds = (set: readonly Held[], h: Held): boolean =>
+    set.some(
+      (g) =>
+        g.ref === h.ref && g.values.every((v) => h.values.some((w) => name(h.ref, v) === name(h.ref, w))),
+    );
+  const out: FamilyFault[] = [];
+  for (const f of cat.families) {
+    const g = guarded(f, cat);
+    if (!g) continue;
+    for (const [n, s] of Object.entries(sets)) {
+      if (!isMap(s) || s.grain !== "stack") continue;
+      const held = heldBy(n, sets, doc.params);
+      if (!held.some((h) => h.ref === FAMILY_FIELD && h.values.some((v) => g.values.some((w) => same(v, w)))))
+        continue;
+      const isThat = (set: readonly Held[], image: Image): boolean =>
+        image.own.every((h) => holds(set, h)) && !image.never.some((h) => holds(set, h));
+      const matched = g.images.filter((image) => isThat(held, image));
+      for (const h of held) {
+        if (!IMAGE_REFS.includes(h.ref)) continue;
+        // a value an image the set matches holds is that image's own
+        if (matched.some((image) => holds(image.own, h))) continue;
+        const without = held.filter((x) => x !== h);
+        const images = g.images.filter((image) => isThat(without, image) && !holds(image.own, h));
+        // a value no image is matched without singles out what the words ask: it stays
+        if (images.length === 0) continue;
+        const image = images[0] as Image;
+        const label = g.family.label ?? g.family.family;
+        const own = [g.clause, ...image.own.map((x) => x.clause)]
+          .map((c) => `\`${clauseText(c)}\``)
+          .join(", ");
+        out.push({
+          key: `family-extra:${g.family.family}:${n}`,
+          why: `the set ${n} asks the ${label} image ${image.id} with ${clauseText(h.clause)}, which its family's own clauses for that image do not hold: some makers write no such value, so it leaves out their images`,
+          next: `Write the image's own clauses in ${n}: ${own}, beside the kinds of scan and the other conditions the words ask; keep ${clauseText(h.clause)} only if the person asks for that value itself.`,
+        });
+        break;
+      }
+    }
+  }
+  return out;
+}
