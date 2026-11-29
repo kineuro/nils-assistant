@@ -106,7 +106,14 @@ import { parseNext } from "./grammar.ts";
 import type { Mounted, ToolName } from "./mount.ts";
 import { readDraft, sendDraftBack } from "./readings.ts";
 import { deviceFields, noteLookup, spellingsCounted } from "./spellings.ts";
-import { type ConversationState, conversationOf, type Probe, runSteps, type TurnState } from "./state.ts";
+import {
+  type ConversationState,
+  conversationOf,
+  type Probe,
+  runSteps,
+  type StageCounts,
+  type TurnState,
+} from "./state.ts";
 import { readSteps, STEPS_TOOL_WAIT_MS, stepsLine, stepsWithin, unknownSentence } from "./steps.ts";
 import { plainly } from "./words.ts";
 import { type ChartItem, DATA, type FileItem, WORKSPACE } from "./workspace.ts";
@@ -327,6 +334,38 @@ function previewOf(ctx: ToolCtx, body: unknown, limit = PREVIEW_ROWS): JsonValue
     ...(data({ level, columns, rows, truncated }, "") as Record<string, JsonValue>),
     ...shapedField(ctx, body),
   };
+}
+
+/**
+ * A stored question's own count and the counts of its steps (2026-11-29): a chat answered with the counts after a
+ * step that the registry's default for the kinds of scan narrowed further, and never named the question's count.
+ * The own count is the numbers of a count's one row; the steps are the drops' counts before and after each step and
+ * the funnel's rows and subjects, each with what it was. Null for a preview that is no count.
+ */
+export function stageCountsOf(document: number, preview: unknown, diagnosis: unknown): StageCounts | null {
+  const p = (preview ?? {}) as { level?: unknown; rows?: unknown };
+  const row = Array.isArray(p.rows) && Array.isArray(p.rows[0]) ? (p.rows[0] as unknown[]) : null;
+  if (p.level !== "count" || !row) return null;
+  const final = row.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+  if (final.length === 0) return null;
+  const d = (diagnosis ?? {}) as { drops?: unknown; funnel?: unknown };
+  const steps: { n: number; at: string }[] = [];
+  const put = (n: unknown, at: string): void => {
+    if (typeof n === "number" && Number.isFinite(n) && !final.includes(n)) steps.push({ n, at });
+  };
+  for (const x of Array.isArray(d.drops) ? d.drops : []) {
+    const r = (x ?? {}) as { set?: unknown; clause?: unknown; before?: unknown; after?: unknown };
+    const step = `${typeof r.clause === "string" ? r.clause : "a step"}${typeof r.set === "string" ? ` of ${r.set}` : ""}`;
+    put(r.before, `the count before the step ${step}`);
+    put(r.after, `the count after the step ${step}, before the steps that follow it`);
+  }
+  for (const x of Array.isArray(d.funnel) ? d.funnel : []) {
+    const r = (x ?? {}) as { set?: unknown; stage?: unknown; rows?: unknown; subjects?: unknown };
+    const at = `the count of ${typeof r.set === "string" ? r.set : "a set"} at its stage ${typeof r.stage === "string" ? r.stage : "?"}`;
+    put(r.rows, at);
+    put(r.subjects, `${at} (subjects)`);
+  }
+  return { document, final, steps };
 }
 
 /** How many rows a draft's preview shows: the first rows of a list or a count. */
@@ -2045,6 +2084,11 @@ const queryDraft: OneTool = {
     noteCounted(ctx, document, cut, previewed.kind === "ok");
     // a family whose own clause kept no stack: a later draft of the turn may look by the provenance of its images
     for (const f of familiesEmptied(diagnosis)) ctx.turn.familyEmptied.add(f);
+    // the question's own count beside the counts of its steps: an answer says the first, never a step's alone
+    if (previewed.kind === "ok") {
+      const counted = stageCountsOf(document, previewed.body, diagnosis);
+      if (counted) ctx.turn.stages.push(counted);
+    }
     // the registry's warnings, whole and beside the diagnosis, which is cut short for a long funnel; one that says
     // the count is not what was asked sends the model to draft again, once a turn
     const warned = warningsOf(diagnosis);

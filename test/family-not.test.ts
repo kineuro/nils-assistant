@@ -409,3 +409,58 @@ out: {set: answer, level: count}
     expect(sendDraftBack(one(base("T2w")), turn, null, OLDER)).toBeNull();
   });
 });
+
+// ------------------------------------------------------------------ a step's count said for the question's
+
+const { stageCountsOf } = await import("../src/one/tools.ts");
+const { stageComplaint } = await import("../src/one/checks.ts");
+
+describe("an answer that states a step's count and not the question's", () => {
+  const diagnosis = {
+    drops: [
+      { set: "scans", clause: "where body_part = glow-only", before: 9000, after: 3017, nulls: 0 },
+      {
+        set: "scans",
+        clause: "where disposition among [acquisition, scanner_derived] (or none yet)",
+        before: 3017,
+        after: 1204,
+        nulls: 0,
+      },
+    ],
+    funnel: [{ set: "scans", stage: "source", rows: 9000, subjects: 640 }],
+  };
+  const preview = { level: "count", columns: ["rows", "subjects"], rows: [[1204, 388]] };
+  const turnWith = (id: string) => {
+    const t = newTurn(id, "How many scans cover the glow alone?");
+    t.drafted.push(731);
+    const s = stageCountsOf(731, preview, diagnosis);
+    if (s) t.stages.push(s);
+    return t;
+  };
+
+  it("reads the question's own count and its steps' counts", () => {
+    const s = stageCountsOf(731, preview, diagnosis);
+    expect(s?.final).toEqual([1204, 388]);
+    expect(s?.steps.map((x) => x.n)).toEqual([9000, 3017, 3017, 9000, 640]);
+    expect(stageCountsOf(731, { level: "record", rows: [["a", 3]] }, diagnosis)).toBeNull();
+  });
+
+  it("goes back where the answer states a step's count and no question's count", () => {
+    const t = turnWith("stage-1");
+    expect(stageComplaint(t, "**3,017 scans** cover the glow alone (question 731).")).toBe(
+      "the answer states 3,017, the count after the step where body_part = glow-only of scans, before the steps that follow it (document 731); the question's count is 1,204 and 388: answer with the question's own count, and name a step's count only beside it",
+    );
+  });
+
+  it("passes where the answer states the question's count, beside a step's or alone", () => {
+    const t = turnWith("stage-2");
+    expect(stageComplaint(t, "1,204 scans of 388 subjects cover the glow alone.")).toBeNull();
+    expect(stageComplaint(t, "1,204 scans (3,017 before reformats were left out).")).toBeNull();
+    expect(stageComplaint(t, "None of the scans cover it.")).toBeNull();
+    // a count of another stored question of the turn is no step's count said in its place
+    const s2 = stageCountsOf(732, { level: "count", rows: [[3017, 900]] }, {});
+    if (s2) t.stages.push(s2);
+    t.drafted.push(732);
+    expect(stageComplaint(t, "3,017 scans cover it (question 731).")).toBeNull();
+  });
+});

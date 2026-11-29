@@ -11,7 +11,7 @@ import type { HeldBack } from "../seam/shaped.ts";
 import { heldReading, shapeCounts } from "../stations/identity-check.ts";
 import { ladderStore } from "../stations/operator.ts";
 import { saysNotThere } from "./datasets.ts";
-import { countsNotGiven, noteNumbers } from "./numbers.ts";
+import { countsNotGiven, countsStated, noteNumbers } from "./numbers.ts";
 import {
   answerOf,
   type ConversationState,
@@ -220,6 +220,34 @@ export function countComplaint(answer: string, known: ReadonlySet<number>): stri
   return `the answer states ${said}, which no result of this turn holds: every number in the answer is one a result states (the count, the stage counts and drops of the diagnosis, the preview) or the facts give. Leave ${it} out; if the person needs ${it}, say ${it} ${is} another question`;
 }
 
+/**
+ * What is wrong with an answer that states the count of a step of a question and not the question's own count
+ * (2026-11-29): a chat answered with the counts after a step that the registry's default for the kinds of scan then
+ * narrowed, and never named the question's count. For the questions the answer names (else the last drafted), where
+ * no number the answer states is any stored question's own count of the turn and one is a step's count of that
+ * question; null otherwise.
+ */
+export function stageComplaint(t: TurnState, answer: string): string | null {
+  if (t.stages.length === 0 || answer.trim() === "" || t.asked) return null;
+  const stated = countsStated(answer).map((c) => c.n);
+  if (stated.length === 0) return null;
+  const finals = new Set(t.stages.flatMap((s) => s.final));
+  if (stated.some((n) => finals.has(n))) return null;
+  const named = t.stages.filter((s) =>
+    new RegExp(String.raw`\b(?:documents?|questions?)\b[^.!?]{0,40}?(?<!\d)${s.document}(?!\d)`, "iu").test(
+      answer,
+    ),
+  );
+  const last = keptDocument(t.drafted, answer);
+  const about = named.length ? named : t.stages.filter((s) => s.document === last);
+  for (const s of about) {
+    const hit = s.steps.find((x) => stated.includes(x.n));
+    if (!hit) continue;
+    return `the answer states ${hit.n.toLocaleString("en-US")}, ${hit.at} (document ${s.document}); the question's count is ${s.final.map((n) => n.toLocaleString("en-US")).join(" and ")}: answer with the question's own count, and name a step's count only beside it`;
+  }
+  return null;
+}
+
 /** Words that say the steps of a question were not counted: a word of the steps beside a word of what is missing. */
 const STEP = String.raw`\b(?:steps?|stages?)\b`;
 const NOT_DONE = String.raw`(?:\bnot\b|n['\u2019]t\b|\bwithout\b|\bunchecked\b|\bleft out\b|\bmissing\b|\bran (?:out|past)\b)`;
@@ -411,6 +439,9 @@ export async function complaintsOf(c: CheckContext): Promise<string[]> {
     const count = countComplaint(answer, known);
     if (count) out.push(count);
   }
+  // a step's count said where the question's own count is not (2026-11-29)
+  const stage = stageComplaint(c.turn, answer);
+  if (stage) out.push(stage);
   // the stage counts were left out for time: the answer says the number is unchecked step by step
   const uncounted = uncountedComplaint(c.turn, answer);
   if (uncounted) out.push(uncounted);
