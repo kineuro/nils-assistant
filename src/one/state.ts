@@ -71,6 +71,11 @@ export interface TurnState {
   /** The faults a draft of this turn was sent back for before it reached the registry, each once (src/one/readings.ts). */
   sentBack: Set<string>;
   /**
+   * The acquisition families whose own clause kept no stack in a question stored this turn (src/one/family-guard.ts):
+   * a later draft may look for them by the provenance of their images, and the answer says the family gave none.
+   */
+  familyEmptied: Set<string>;
+  /**
    * The questions stored this turn with a warning that says their count is not what was asked (dates the wrong way
    * round, a sequence read after its rows were cut), or that a filter is narrower than the person's word
    * (`narrow_value`), or that a set keeps no row because two of its conditions never hold together (`emptied_by`):
@@ -194,6 +199,7 @@ export function newTurn(conversation: string, message: string, now = Date.now())
     datasets: [],
     readings: [],
     sentBack: new Set(),
+    familyEmptied: new Set(),
     flawed: [],
     widened: [],
     spellings: new Map(),

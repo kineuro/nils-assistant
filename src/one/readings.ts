@@ -29,8 +29,9 @@ import {
   namesOneOf,
   sharedReadings,
 } from "./datasets.ts";
-import { familyFaults } from "./family-guard.ts";
+import { familyFaults, familyNegationFaults } from "./family-guard.ts";
 import { spellingFaults } from "./spellings.ts";
+import { starredFaults } from "./starred.ts";
 import type { ConversationState, TurnState } from "./state.ts";
 
 // ------------------------------------------------------------------ the names a turn is about
@@ -445,7 +446,8 @@ export interface Spellings {
  */
 export function draftFaults(
   text: string,
-  turn: Pick<TurnState, "message" | "readings"> & Partial<Pick<TurnState, "widened" | "sentBack">>,
+  turn: Pick<TurnState, "message" | "readings"> &
+    Partial<Pick<TurnState, "widened" | "sentBack" | "familyEmptied">>,
   spellings: Spellings | null = null,
   catalog: Catalog | null = null,
 ): DraftFault[] {
@@ -454,7 +456,11 @@ export function draftFaults(
   const out: DraftFault[] = [];
   // an image of a family the person's words name is asked under that family, where the registry recognises it
   // (src/one/family-guard.ts): once a turn for each family, and once more for the sets a later draft still leaves
-  out.push(...familyFaults(doc, turn.message, catalog, turn.sentBack));
+  out.push(...familyFaults(doc, turn.message, catalog, turn.sentBack, turn.familyEmptied));
+  // a family left out keeps the stacks of no family, which are part of no such acquisition (2026-11-29)
+  out.push(...familyNegationFaults(doc, catalog));
+  // a weighting the words write with a star (T2*w) is never the one named the same without it (2026-11-29)
+  out.push(...starredFaults(doc, turn.message, catalog));
   // `exact: true` is written only after the registry read the value wider in this turn: a chat that wrote it in
   // its first draft counted the fine value where the words meant the wider one, and nothing then warns of it
   const first = keptAlone(doc).filter((k) => !(turn.widened ?? []).some((w) => w.axis === k.axis));
@@ -532,7 +538,8 @@ export function draftFaults(
  */
 export function sendDraftBack(
   text: string,
-  turn: Pick<TurnState, "message" | "readings" | "sentBack"> & Partial<Pick<TurnState, "widened">>,
+  turn: Pick<TurnState, "message" | "readings" | "sentBack"> &
+    Partial<Pick<TurnState, "widened" | "familyEmptied">>,
   spellings: Spellings | null = null,
   catalog: Catalog | null = null,
 ): { why: string; next: string } | null {
