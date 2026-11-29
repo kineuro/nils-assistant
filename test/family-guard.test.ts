@@ -361,6 +361,10 @@ const five = (name: string, lit: string, tilted: string): string =>
   });
 const LIT = `${BRIGHT}, ${ORIGINAL}, ${NOT_TILT}`;
 const TILTED = `${TILT}, ${BRIGHT}, ${ORIGINAL}`;
+const TILTED_EXTRA_WHY =
+  'the set tilted asks the Glow-weighted imaging (GLW) image tilt with ["=", {}, ["axis", {}, "base"], "T2w"], which its family\'s own clauses for that image do not hold: some makers write no such value, so it leaves out their images';
+const TILTED_EXTRA_NEXT =
+  'Write the image\'s own clauses in tilted: `["=", {}, ["field", {}, "acquisition_family"], "glow"]`, `["has", {}, ["axis", {}, "modifier"], "STIR"]`, beside the kinds of scan and the other conditions the words ask; keep ["=", {}, ["axis", {}, "base"], "T2w"] only if the person asks for that value itself.';
 const BOTH_WHY =
   'the person\'s words name Glow-weighted imaging (GLW), and the set lit asks for its image bright by ["=", {}, ["axis", {}, "base"], "T2w"] alone; the set tilted asks for its image tilt by ["has", {}, ["axis", {}, "modifier"], "STIR"] alone: other sequences share that, so the count would hold scans that are not of the family';
 const BOTH_NEXT =
@@ -408,10 +412,11 @@ describe("a question of several items, two of them images of the family", () => 
       stored: false,
     });
     const second = await t.draft(five("five-one-mended number 7", LIT, `${FAMILY}, ${TILTED}`));
+    // the set mended under the family also holds a base its tilt image does not hold (test/family-extra.test.ts)
     expect(second).toEqual({
       refused: true,
-      why: `the draft was not sent to the registry: ${LEFT_WHY}`,
-      next: `${LEFT_NEXT} Change only that and draft the whole document again.`,
+      why: `the draft was not sent to the registry: ${LEFT_WHY}; and ${TILTED_EXTRA_WHY}`,
+      next: `${LEFT_NEXT} ${TILTED_EXTRA_NEXT} Change only that and draft the whole document again.`,
       stored: false,
     });
     expect(draftsSent("five-")).toBe(0);
