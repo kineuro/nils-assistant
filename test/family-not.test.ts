@@ -375,7 +375,7 @@ out: {set: answer, level: count}
       expect(more, words).toEqual([]);
       expect(f?.key, words).toBe("starred:base:T2starw");
       expect(f?.next).toBe(
-        'Write `["=", {}, ["axis", {}, "base"], "T2starw"]` in t2s in place of the clause that names T2w.',
+        'If t2s means the T2*w image, write `["=", {}, ["axis", {}, "base"], "T2starw"]` there in place of the clause that names T2w; a set that means another image stays as it is, and the T2*w image is asked by a set of its own.',
       );
     }
     // inside an or too
@@ -401,6 +401,26 @@ out: {set: answer, level: count}
     const q = `["=", {}, ["axis", {}, "glow"], "Qw"]`;
     expect(starred(q, "a Q* image", invented)[0]?.next).toContain('"Qstarw"');
     expect(starred(q, "a Q* image", { axes: [] })).toEqual([]);
+  });
+
+  it("names only a set that asks the plain value alone, never one that asks another image beside it", () => {
+    // the core sets of a longer request: a 3D T2w FLAIR is a FLAIR, and the T2*w image is asked by a set of its own
+    const words =
+      "Sessions with a 3D-FLAIR and a post-contrast T1w, and also a T2*w magnitude of the same exam.";
+    const flair = `${base("T2w")}, ["has", {}, ["axis", {}, "modifier"], "FLAIR"], ["=", {}, ["derived", {}, "acquisition_type"], "3D"]`;
+    expect(starred(flair, words)).toEqual([]);
+    for (const other of [
+      '["has", {}, ["axis", {}, "construct"], "Magnitude"]',
+      '["=", {}, ["axis", {}, "technique"], "TSE"]',
+    ])
+      expect(starred(`${base("T2w")}, ${other}`, words), other).toEqual([]);
+    // the filters a question writes on every set leave a set a misreading still
+    const filtered = `${base("T2w")}, ["=", {}, ["axis", {}, "body_region"], "head"], ["in", {unset: true}, ["axis", {}, "disposition"], ["acquisition", "scanner_derived"]], ["=", {}, ${F}, "glow"]`;
+    expect(starred(filtered, words)).toHaveLength(1);
+    // a not on another image's value names no image
+    expect(
+      starred(`${base("T2w")}, ["not", {}, ["has", {}, ["axis", {}, "modifier"], "FLAIR"]]`, words),
+    ).toHaveLength(1);
   });
 
   it("is sent back once a turn by the draft guard", () => {

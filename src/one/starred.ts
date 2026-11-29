@@ -48,6 +48,13 @@ function namedOn(where: unknown, axis: string, out: Set<string> = new Set()): Se
   return out;
 }
 
+/**
+ * The axes whose own value makes a set ask another image (a FLAIR, a construct, a technique): a set that names one
+ * beside the plain value is no misreading of the starred one. The kinds of scan, the body and the other filters
+ * are not among them.
+ */
+const IMAGE_AXES = ["modifier", "construct", "technique", "provenance", "contrast_mix", "base_basis"];
+
 export interface StarredFault {
   key: string;
   why: string;
@@ -93,15 +100,22 @@ export function starredFaults(
       const others = new Set(
         [other.id, other.label, other.stored].filter(Boolean).map((n) => String(n).toLowerCase()),
       );
-      const sets = stacks.map(([n, s]) => ({ n, held: namedOn((s as { where?: unknown }).where, a.name) }));
+      const sets = stacks.map(([n, s]) => {
+        const where = (s as { where?: unknown }).where;
+        return { n, where, held: namedOn(where, a.name) };
+      });
       if (sets.some((s) => [...s.held].some((v) => own.has(v)))) continue;
-      const wrong = sets.filter((s) => [...s.held].some((v) => others.has(v))).map((s) => s.n);
+      // a candidate asks the plain value and nothing of another image beside it: a 3D T2w FLAIR is a FLAIR
+      const wrong = sets
+        .filter((s) => [...s.held].some((v) => others.has(v)))
+        .filter(({ where }) => !IMAGE_AXES.some((x) => x !== a.name && namedOn(where, x).size > 0))
+        .map((s) => s.n);
       if (wrong.length === 0) continue;
       const label = starred.label ?? starred.id;
       out.push({
         key: `starred:${a.name}:${starred.id}`,
         why: `the person's words say ${said[0]}, which is ${a.name} ${starred.id} (${label}), and the set ${wrong.join(" and ")} asks ${a.name} ${other.id}: the star is the whole difference, and ${other.id} is another value`,
-        next: `Write \`["=", {}, ["axis", {}, "${a.name}"], "${starred.id}"]\` in ${wrong.join(" and ")} in place of the clause that names ${other.id}.`,
+        next: `If ${wrong.join(" and ")} ${wrong.length > 1 ? "mean" : "means"} the ${label} image, write \`["=", {}, ["axis", {}, "${a.name}"], "${starred.id}"]\` there in place of the clause that names ${other.id}; a set that means another image stays as it is, and the ${label} image is asked by a set of its own.`,
       });
     }
   }
