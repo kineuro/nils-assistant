@@ -60,7 +60,7 @@ function heldDiagnosisOf(output: JsonValue): JsonValue {
  * never the declaration block; and, where the engine answered columns as shapes (record 55 K7), the one line that
  * says which, so a shape is never read as a value.
  */
-export function compactPreview(body: unknown): JsonValue {
+export function compactPreview(body: unknown, limit = 10): JsonValue {
   const b = (body ?? {}) as {
     level?: string;
     columns?: (string | { name: string })[];
@@ -77,7 +77,9 @@ export function compactPreview(body: unknown): JsonValue {
   // a count held back at plain is written as held, never as a null a small model reads as none (record 55 K7)
   const heldBack = (heldBackOf(b) ?? []).filter((h) => columns.includes(h.column));
   const held = heldBackLine(heldBack);
-  const rows = (b.rows ?? []).slice(0, 10).map((r) => (Array.isArray(r) ? r.filter((_, i) => keep[i]) : r));
+  const rows = (b.rows ?? [])
+    .slice(0, limit)
+    .map((r) => (Array.isArray(r) ? r.filter((_, i) => keep[i]) : r));
   return {
     level: b.level ?? null,
     columns,

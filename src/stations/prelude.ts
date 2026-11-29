@@ -15,6 +15,8 @@ interface Field {
   class: string;
   dated?: boolean;
   description?: string;
+  /** The values a categorical field holds, where the catalog lists them (the acquisition family of a stack). */
+  values?: string[];
 }
 interface Level {
   level: string;

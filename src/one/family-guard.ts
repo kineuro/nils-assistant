@@ -203,13 +203,14 @@ export interface FamilyFault {
  * draft that mended one set and not another is held, and a set left as it is after it was named twice goes on.
  *
  * Empty where the catalog lists no such field, where no family named carries the clause, or where the draft has
- * no stack set.
+ * no stack set; and for a family in `emptied`, whose own clause kept no stack in a draft of the turn.
  */
 export function familyFaults(
   doc: Record<string, unknown>,
   message: string,
   cat: Catalog | null | undefined,
   sent: ReadonlySet<string> = new Set(),
+  emptied: ReadonlySet<string> = new Set(),
 ): FamilyFault[] {
   if (!cat?.families?.length || !isMap(doc.sets)) return [];
   const listed =
@@ -234,6 +235,9 @@ export function familyFaults(
     if (found.by.length === 0 || !asksFor(message, found.by)) continue;
     const g = guarded(found.family, cat);
     if (!g) continue;
+    // a family whose own clause already kept no stack this turn: a later draft may look by what else tells it (the
+    // provenance of its images), and the answer says the family gave none
+    if (g.values.some((v) => emptied.has(v.toLowerCase()))) continue;
     const label = g.family.label ?? g.family.family;
     const ofFamily = (n: string): boolean =>
       (held.get(n) ?? []).some(
@@ -287,4 +291,130 @@ export function familyFaults(
     }
   }
   return out;
+}
+
+// ------------------------------------------------------------------ a family left out (2026-11-29)
+// "Not part of an SWI acquisition" was once written as `not_null family or not (family = swi)`: a stack of a family
+// holds the first, so the set kept every stack of every family, the SWI's own too, and none of no family, the
+// opposite of the words. A stack of no family is, on a registry that lists the value `none` for the field, that
+// value, and `<>` keeps it; on an older registry it holds no value, and a comparison leaves it out unless the
+// clause says `is_null` beside it.
+
+/** The word a registry lists for a stack of no family, where it lists one. */
+export const NO_FAMILY = "none";
+
+const isFamilyRef = (x: unknown): boolean =>
+  isClause(x) && (x[0] === "field" || x[0] === "derived") && x[2] === FAMILY_FIELD;
+
+/** The families a clause says a stack is not of (`<>`, `!=`, `not_in`, or `not` over `=`, `in`, `has`), or null for any other clause. */
+function negatedFamilies(c: unknown, params: unknown): string[] | null {
+  if (!isClause(c)) return null;
+  if (["<>", "!=", "not_in"].includes(c[0])) {
+    const args = c.slice(2);
+    if (!args.some(isFamilyRef)) return null;
+    return args.filter((a) => !isFamilyRef(a)).flatMap((a) => valuesOf(a, params));
+  }
+  if (c[0] === "not" && c.length === 3) {
+    const h = heldOf(c[2], params);
+    return h && h.ref === FAMILY_FIELD ? h.values : null;
+  }
+  return null;
+}
+
+/** Whether a clause tests the family field for a value at all (`is_null` or `not_null`). */
+const nullTest = (c: unknown, op: "is_null" | "not_null"): boolean =>
+  isClause(c) && c[0] === op && c.slice(2).some(isFamilyRef);
+
+/** Whether a catalog lists the value of a stack of no family among the family field's values. */
+export function listsNoFamily(cat: Catalog | null | undefined): boolean {
+  for (const l of cat?.levels ?? [])
+    for (const f of l.fields)
+      if (f.path === FAMILY_FIELD && (f.values ?? []).some((v) => same(String(v), NO_FAMILY))) return true;
+  return false;
+}
+
+/**
+ * What a draft does wrong where it leaves a family out: a stack set that keeps `not_null` on the family field in an
+ * `or` with a family it is not of (it keeps every stack of a family, that one's too), or, on a registry that lists
+ * no value for a stack of no family, a family it is not of without `is_null` beside it in an `or` (it leaves out
+ * every stack of no family). One fault for every such set, with the clause to write. Empty where the catalog
+ * lists no family field.
+ */
+export function familyNegationFaults(
+  doc: Record<string, unknown>,
+  cat: Catalog | null | undefined,
+): FamilyFault[] {
+  if (!isMap(doc.sets)) return [];
+  const listed = (cat?.levels ?? []).some((l) => l.fields.some((f) => f.path === FAMILY_FIELD));
+  if (!listed) return [];
+  const none = listsNoFamily(cat);
+  const sets = doc.sets;
+  const wrong: { set: string; values: string[]; keepsAll: boolean }[] = [];
+  for (const [name, s] of Object.entries(sets)) {
+    if (!isMap(s) || s.grain !== "stack") continue;
+    const values: string[] = [];
+    let keepsAll = false;
+    let dropsNone = false;
+    const visit = (c: unknown, siblings: readonly unknown[] | null): void => {
+      if (!isClause(c)) {
+        if (Array.isArray(c)) for (const x of c) visit(x, null);
+        return;
+      }
+      const neg = negatedFamilies(c, doc.params);
+      if (neg) {
+        values.push(...neg);
+        const besideNull = (siblings ?? []).some((x) => nullTest(x, "is_null"));
+        const besideAny = (siblings ?? []).some((x) => nullTest(x, "not_null"));
+        if (besideAny) keepsAll = true;
+        else if (!none && !besideNull) dropsNone = true;
+        return;
+      }
+      const args = c.slice(2);
+      for (const a of args) visit(a, c[0] === "or" ? args : null);
+    };
+    visit(s.where ?? [], null);
+    if (keepsAll || dropsNone) wrong.push({ set: name, values: [...new Set(values)], keepsAll });
+  }
+  if (wrong.length === 0) return [];
+  const ref = `["field", {}, "${FAMILY_FIELD}"]`;
+  const shape = (v: string): string =>
+    none
+      ? `\`["<>", {}, ${ref}, ${JSON.stringify(v)}]\``
+      : `\`["or", {}, ["is_null", {}, ${ref}], ["<>", {}, ${ref}, ${JSON.stringify(v)}]]\``;
+  return [
+    {
+      key: `family-not:${wrong
+        .map((w) => w.set)
+        .sort()
+        .join(",")}`,
+      why: wrong
+        .map((w) =>
+          w.keepsAll
+            ? `the set ${w.set} keeps a stack whose ${FAMILY_FIELD} holds any value or is not ${w.values.join(", ") || "the family"}: every stack of a family holds a value, that family's own too, so the set keeps the family it means to leave out and drops every stack of no family`
+            : `the set ${w.set} leaves out ${w.values.join(", ") || "a family"} with a comparison that also drops every stack of no family, which holds no value of ${FAMILY_FIELD} on this registry`,
+        )
+        .join("; "),
+      next: `A stack of no family is part of no such acquisition, never unknown, and "not part of" a family keeps it: write ${wrong
+        .map((w) => `${shape(w.values[0] ?? "<family>")} in ${w.set}`)
+        .join(", ")} in place of the clauses on ${FAMILY_FIELD}.`,
+    },
+  ];
+}
+
+/**
+ * The families whose own clause emptied a set of a stored question: the steps of its diagnosis that kept no row
+ * where they compared the family field with a value, and the step `zero_rows` names. Empty for one that kept rows.
+ */
+export function familiesEmptied(diagnosis: unknown): string[] {
+  if (!isMap(diagnosis)) return [];
+  const out = new Set<string>();
+  const re = new RegExp(`\\b${FAMILY_FIELD}\\s*=\\s*([A-Za-z0-9_-]+)`, "u");
+  for (const d of Array.isArray(diagnosis.drops) ? diagnosis.drops : []) {
+    if (!isMap(d) || d.after !== 0 || typeof d.clause !== "string") continue;
+    const m = re.exec(d.clause);
+    if (m?.[1]) out.add(m[1].toLowerCase());
+  }
+  const zero = typeof diagnosis.zero_rows === "string" ? re.exec(diagnosis.zero_rows) : null;
+  if (zero?.[1]) out.add(zero[1].toLowerCase());
+  return [...out];
 }

@@ -27,7 +27,7 @@ grant:
     calls: 8
   preview:
     calls: 8
-    rows: 10
+    rows: 50
   draft:
     calls: 10
   diff:

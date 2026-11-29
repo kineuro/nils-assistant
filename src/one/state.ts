@@ -33,6 +33,15 @@ export interface Proposed {
   details: Record<string, unknown>;
 }
 
+/** A stored question's own count and the counts of its steps, as the draft tool read them. */
+export interface StageCounts {
+  document: number;
+  /** The question's own count: the numbers of a count's one row (its rows and subjects). */
+  final: number[];
+  /** A step's count, with what it was: before or after a step, or a stage of the funnel. */
+  steps: { n: number; at: string }[];
+}
+
 export interface TurnState {
   /** The person's words that started the turn. */
   message: string;
@@ -70,6 +79,17 @@ export interface TurnState {
   readings: { name: string; as: "cohort" | "dataset"; kept: boolean }[];
   /** The faults a draft of this turn was sent back for before it reached the registry, each once (src/one/readings.ts). */
   sentBack: Set<string>;
+  /**
+   * The acquisition families whose own clause kept no stack in a question stored this turn (src/one/family-guard.ts):
+   * a later draft may look for them by the provenance of their images, and the answer says the family gave none.
+   */
+  familyEmptied: Set<string>;
+  /**
+   * The counts of the questions stored this turn (2026-11-29): the question's own count (the preview of a count) and
+   * the counts of its steps (the diagnosis's drops before and after each step, and its funnel). An answer that
+   * states a step's count and not the question's is sent back once (src/one/checks.ts).
+   */
+  stages: StageCounts[];
   /**
    * The questions stored this turn with a warning that says their count is not what was asked (dates the wrong way
    * round, a sequence read after its rows were cut), or that a filter is narrower than the person's word
@@ -194,6 +214,8 @@ export function newTurn(conversation: string, message: string, now = Date.now())
     datasets: [],
     readings: [],
     sentBack: new Set(),
+    familyEmptied: new Set(),
+    stages: [],
     flawed: [],
     widened: [],
     spellings: new Map(),

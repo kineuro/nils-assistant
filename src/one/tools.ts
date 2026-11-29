@@ -100,12 +100,20 @@ import {
   readDatasets,
 } from "./datasets.ts";
 import { familiesFound, familyLines, HEADER_TEXT_FIELDS, headerLine, headerMatches } from "./families.ts";
+import { FAMILY_FIELD, familiesEmptied, listsNoFamily } from "./family-guard.ts";
 import { functionsFound } from "./functions.ts";
 import { parseNext } from "./grammar.ts";
 import type { Mounted, ToolName } from "./mount.ts";
 import { readDraft, sendDraftBack } from "./readings.ts";
 import { deviceFields, noteLookup, spellingsCounted } from "./spellings.ts";
-import { type ConversationState, conversationOf, type Probe, runSteps, type TurnState } from "./state.ts";
+import {
+  type ConversationState,
+  conversationOf,
+  type Probe,
+  runSteps,
+  type StageCounts,
+  type TurnState,
+} from "./state.ts";
 import { readSteps, STEPS_TOOL_WAIT_MS, stepsLine, stepsWithin, unknownSentence } from "./steps.ts";
 import { plainly } from "./words.ts";
 import { type ChartItem, DATA, type FileItem, WORKSPACE } from "./workspace.ts";
@@ -320,12 +328,60 @@ function heldRowsOf(body: unknown): unknown {
 }
 
 /** A preview as the model reads it: the level, the columns and the first rows as the registry's data, and the line on its shapes beside them. */
-function previewOf(ctx: ToolCtx, body: unknown): JsonValue {
-  const { level, columns, rows, truncated } = compactPreview(body) as Record<string, JsonValue>;
+function previewOf(ctx: ToolCtx, body: unknown, limit = PREVIEW_ROWS): JsonValue {
+  const { level, columns, rows, truncated } = compactPreview(body, limit) as Record<string, JsonValue>;
   return {
     ...(data({ level, columns, rows, truncated }, "") as Record<string, JsonValue>),
     ...shapedField(ctx, body),
   };
+}
+
+/**
+ * A stored question's own count and the counts of its steps (2026-11-29): a chat answered with the counts after a
+ * step that the registry's default for the kinds of scan narrowed further, and never named the question's count.
+ * The own count is the numbers of a count's one row; the steps are the drops' counts before and after each step and
+ * the funnel's rows and subjects, each with what it was. Null for a preview that is no count.
+ */
+export function stageCountsOf(document: number, preview: unknown, diagnosis: unknown): StageCounts | null {
+  const p = (preview ?? {}) as { level?: unknown; rows?: unknown };
+  const row = Array.isArray(p.rows) && Array.isArray(p.rows[0]) ? (p.rows[0] as unknown[]) : null;
+  if (p.level !== "count" || !row) return null;
+  const final = row.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+  if (final.length === 0) return null;
+  const d = (diagnosis ?? {}) as { drops?: unknown; funnel?: unknown };
+  const steps: { n: number; at: string }[] = [];
+  const put = (n: unknown, at: string): void => {
+    if (typeof n === "number" && Number.isFinite(n) && !final.includes(n)) steps.push({ n, at });
+  };
+  for (const x of Array.isArray(d.drops) ? d.drops : []) {
+    const r = (x ?? {}) as { set?: unknown; clause?: unknown; before?: unknown; after?: unknown };
+    const step = `${typeof r.clause === "string" ? r.clause : "a step"}${typeof r.set === "string" ? ` of ${r.set}` : ""}`;
+    put(r.before, `the count before the step ${step}`);
+    put(r.after, `the count after the step ${step}, before the steps that follow it`);
+  }
+  for (const x of Array.isArray(d.funnel) ? d.funnel : []) {
+    const r = (x ?? {}) as { set?: unknown; stage?: unknown; rows?: unknown; subjects?: unknown };
+    const at = `the count of ${typeof r.set === "string" ? r.set : "a set"} at its stage ${typeof r.stage === "string" ? r.stage : "?"}`;
+    put(r.rows, at);
+    put(r.subjects, `${at} (subjects)`);
+  }
+  return { document, final, steps };
+}
+
+/** How many rows a draft's preview shows: the first rows of a list or a count. */
+const PREVIEW_ROWS = 10;
+/**
+ * How many rows the preview of a table of groups shows (2026-11-29): a chat answered sums over a table of 23 groups
+ * from its first ten and made the totals up. A table of groups this size is read whole; a longer one says it is cut.
+ */
+export const GROUP_PREVIEW_ROWS = 50;
+
+/** How many rows a document's preview shows: every group of a table of groups up to its limit, else the first rows. */
+export function previewRows(doc: Record<string, unknown> | null): number {
+  const out = doc?.out as { set?: unknown } | undefined;
+  const sets = doc?.sets as Record<string, { grain?: unknown } | undefined> | undefined;
+  const set = typeof out?.set === "string" ? sets?.[out.set] : undefined;
+  return set?.grain === "group" ? GROUP_PREVIEW_ROWS : PREVIEW_ROWS;
 }
 
 export function refuse(why: string, next: string, extra: Record<string, JsonValue> = {}): Out {
@@ -778,7 +834,16 @@ export function searchCatalog(
   // written, and only those this registry's catalog lists
   out.push(...functionsFound(words, cat?.functions));
   for (const l of cat?.levels ?? [])
-    for (const f of l.fields) if (hit(f.path)) out.push(`field ${f.path} of ${l.level} (${f.type})`);
+    for (const f of l.fields)
+      if (hit(f.path))
+        // a field whose values the catalog lists is said whole: what it holds and what no value of it means
+        out.push(
+          `field ${f.path} of ${l.level} (${f.type})${
+            f.values?.length
+              ? `, values ${f.values.join(", ")}${f.description ? `: ${f.description}` : ""}`
+              : ""
+          }`,
+        );
   out.push(...sortingFound(cat?.axes ?? [], ws));
   for (const k of cat?.kinds ?? [])
     if (hit(k.name)) out.push(`event kind ${k.name}${k.unit ? ` in ${k.unit}` : ""}`);
@@ -816,7 +881,7 @@ export function searchCatalog(
 export function searchWords(words: string): string[] {
   return words
     .toLowerCase()
-    .split(/[^a-z0-9.+-]+/u)
+    .split(/[^a-z0-9.+*-]+/u)
     .filter((w) => w.length >= 2);
 }
 
@@ -1052,7 +1117,7 @@ const registrySearch: OneTool = {
       // what the field holds is kept for the conversation: a question that names one of its values is held to them
       if (a.kind === "ok") noteLookup(ctx.convo, name, a.body);
       return a.kind === "ok"
-        ? { output: data(a.body, "ask for fewer values") }
+        ? { output: data(valuesSaid(a.body, catalogOf(ctx.subject), level, name), "ask for fewer values") }
         : notOk(a, "Check the level and the field against the registry summary, and ask again.");
     }
     const words = str(args.words);
@@ -1080,6 +1145,41 @@ const registrySearch: OneTool = {
         );
   },
 };
+
+/**
+ * What a field holds as the model reads it (2026-11-29): the values door's answer with what the catalog says the
+ * field is beside it, so that what a value means, and what no value means, is read with the counts. A chat read the
+ * stacks of no acquisition family as not yet sorted into one. On a registry that serves no value for a stack of no
+ * family, the item of no value of that field says what it is.
+ */
+export function valuesSaid(
+  body: unknown,
+  cat: ReturnType<typeof catalogOf>,
+  level: string,
+  field: string,
+): unknown {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body;
+  const b = body as { items?: unknown };
+  const f = (cat?.levels ?? []).find((l) => l.level === level)?.fields.find((x) => x.path === field);
+  const items = Array.isArray(b.items) ? b.items : null;
+  const isNull = (it: unknown): boolean => Array.isArray(it) && (it[0] === null || it[0] === "null");
+  // the families the field holds: as the catalog lists them, else as the other items name them
+  const named = (
+    f?.values?.length
+      ? f.values
+      : (items ?? []).filter((it) => !isNull(it)).map((it) => (Array.isArray(it) ? it[0] : null))
+  ).filter((v): v is string => typeof v === "string" && v !== "");
+  const said =
+    field === FAMILY_FIELD && !listsNoFamily(cat) && items
+      ? items.map((it) => (isNull(it) ? [noFamilyItem(named), ...(it as unknown[]).slice(1)] : it))
+      : b.items;
+  return { ...b, items: said, ...(f?.description ? { about: f.description } : {}) };
+}
+
+/** The item of no value of the family field on a registry that serves no value for a stack of no family. */
+export function noFamilyItem(families: readonly string[]): string {
+  return `no value: an image of no ${families.length ? families.join(", ") : "such"} acquisition, part of none of them (never unknown)`;
+}
 
 /**
  * A saved selection the words or the person's message name (round 3 of 2026-10-12): the registry's names never list
@@ -1957,11 +2057,12 @@ const queryDraft: OneTool = {
     // no `timeout_ms` is named: the preview door then gives the statement its whole limit (the registry's
     // `sync_timeout_ms`, four times the draft's `draft_timeout_ms` by default), and a time named here could only
     // shorten it. So the answer is asked for with the door's full time whatever the draft's counts did.
+    const rows = previewRows(readDraft(text));
     const previewed = await s.door(
       "/api/ask/preview",
       "POST",
-      { document_id: document, rows: 10 },
-      { toolCallId: `${ctx.toolCallId}-preview`, phase: PHASE, rows: 10 },
+      { document_id: document, rows },
+      { toolCallId: `${ctx.toolCallId}-preview`, phase: PHASE, rows },
     );
     // the document is stored and valid, and its count itself ran past the limit: only now is it a slow question
     if (timeoutOf(previewed)) return slowOut(ctx, document, diagnosed(), text);
@@ -1981,6 +2082,13 @@ const queryDraft: OneTool = {
     const diagnosis = again?.whole ?? body.diagnosis;
     const cut = again ? again.cut : draftCut;
     noteCounted(ctx, document, cut, previewed.kind === "ok");
+    // a family whose own clause kept no stack: a later draft of the turn may look by the provenance of its images
+    for (const f of familiesEmptied(diagnosis)) ctx.turn.familyEmptied.add(f);
+    // the question's own count beside the counts of its steps: an answer says the first, never a step's alone
+    if (previewed.kind === "ok") {
+      const counted = stageCountsOf(document, previewed.body, diagnosis);
+      if (counted) ctx.turn.stages.push(counted);
+    }
     // the registry's warnings, whole and beside the diagnosis, which is cut short for a long funnel; one that says
     // the count is not what was asked sends the model to draft again, once a turn
     const warned = warningsOf(diagnosis);
@@ -2004,7 +2112,7 @@ const queryDraft: OneTool = {
         ...(emptied ? { emptied } : {}),
         preview:
           previewed.kind === "ok"
-            ? previewOf(ctx, previewed.body)
+            ? previewOf(ctx, previewed.body, rows)
             : { unavailable: previewed.kind === "blocked" ? plainly(previewed.reason) : previewed.kind },
         ...(measured ? { measures: measured } : {}),
         repairs: shorten((repairsOnly(body.repairs) ?? null) as JsonValue, 1500),
