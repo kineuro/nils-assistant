@@ -54,12 +54,36 @@ export interface Told {
   datasets?: string | null;
   /** What the conversation remembers, told last; absent in a conversation from before it was (2026-10-12). */
   memory?: string | null;
+  /** The summary's cohort lines, told last; absent in a conversation from before they were told apart (2026-12-05). */
+  cohorts?: string | null;
   /** How many times the runtime had summarized the conversation's earlier turns when the facts were told; absent before 2026-10-10. */
   compactions?: number;
 }
 
 /** Nothing told: the facts are sent whole on the next turn. */
-export const TOLD_NOTHING: Told = { summary: null, grants: null, datasets: null, memory: null };
+export const TOLD_NOTHING: Told = {
+  summary: null,
+  grants: null,
+  datasets: null,
+  memory: null,
+  cohorts: null,
+};
+
+/** The summary's cohort lines, as `renderCatalog` writes them. */
+const COHORT_LINE = /^Cohorts (?:\(by name\)|in the order they were made):/u;
+
+/**
+ * The summary apart from its cohort lines, and those lines (2026-12-05). The summary is read again each turn; its
+ * cohorts' member counts move with every subject a dataset brings in, the rest only when the registry's shape or the
+ * pack does, so a count that moved tells the two lines again and not the whole summary.
+ */
+export function cohortsApart(summary: string): { rest: string; cohorts: string } {
+  const lines = summary.split("\n");
+  return {
+    rest: lines.filter((l) => !COHORT_LINE.test(l)).join("\n"),
+    cohorts: lines.filter((l) => COHORT_LINE.test(l)).join("\n"),
+  };
+}
 
 /**
  * What the conversation still holds of the facts it was told (2026-10-10, review of the one chat): a summary of its
@@ -90,10 +114,19 @@ export function factsOf(o: {
   const parts: string[] = [];
   const told: Told = { ...o.told, ...(o.compactions !== undefined ? { compactions: o.compactions } : {}) };
   if (o.summary !== null) {
-    const h = hashOf(o.summary);
+    const { rest, cohorts } = cohortsApart(o.summary);
+    const h = hashOf(rest);
+    const c = hashOf(cohorts);
     if (told.summary !== h) {
       parts.push(o.summary);
       told.summary = h;
+      told.cohorts = c;
+    } else if (told.cohorts !== c) {
+      // only the cohorts moved: their lines again, and the rest of the summary told before stands
+      parts.push(
+        `The registry's cohorts now, in place of the cohort lines of the summary told before:\n${cohorts || "No cohort is listed."}`,
+      );
+      told.cohorts = c;
     }
   } else if (told.summary === null) {
     parts.push("The registry's summary could not be read for this person.");

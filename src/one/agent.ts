@@ -631,10 +631,13 @@ export function oneAgent(o: OneOptions): ((props: { id: string }) => string) & {
       const readSummary = async (): Promise<string | null> => {
         if (!mounted.tools.includes("registry_search")) return null;
         try {
-          const text = await prelude(oneSeam("ask-help", id), subject, {
-            toolCallId: "facts",
-            phase: "turn",
-          });
+          // read again each turn: a cohort or dataset made since the last turn is in this one's summary
+          const text = await prelude(
+            oneSeam("ask-help", id),
+            subject,
+            { toolCallId: "facts", phase: "turn" },
+            { fresh: true },
+          );
           return text ? factsSummary(text) : null;
         } catch {
           return null;
