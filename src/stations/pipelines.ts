@@ -203,9 +203,13 @@ export function catalogText(entries: Entry[]): string {
 }
 
 /** The cohorts as names with their counts, for choosing whom to run over. */
-export function cohortsOf(
-  body: unknown,
-): { name: string; subjects: number | null; sessions: number | null; made: string | null }[] {
+export function cohortsOf(body: unknown): {
+  name: string;
+  subjects: number | null;
+  sessions: number | null;
+  made: string | null;
+  description?: string;
+}[] {
   const rows = (Array.isArray(body) ? body : ((body as { cohorts?: unknown })?.cohorts ?? [])) as Record<
     string,
     unknown
@@ -218,6 +222,10 @@ export function cohortsOf(
       sessions: num(c.sessions),
       // when it was made (round 4, 2026-10-12): `GET /api/cohorts` says it, and it was dropped here
       made: madeOn(c.created_at),
+      // what the cohort is, as its owner wrote it (2026-12-05: without it, "tell me about" a cohort said it had none)
+      ...(typeof c.description === "string" && c.description.trim()
+        ? { description: c.description.trim() }
+        : {}),
     }));
 }
 

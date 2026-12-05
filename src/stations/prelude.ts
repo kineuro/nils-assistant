@@ -378,67 +378,112 @@ export function renderGuide(g: Guide): string {
   return lines.length ? `## The engine's grounding\n${lines.join("\n")}` : "";
 }
 
-const cache = new Map<string, string>();
-const catalogs = new Map<string, Catalog>();
+/** A person's prelude as read last: its text, the catalog it was rendered from, the guide's text, and what they were read at. */
+interface Held {
+  text: string;
+  catalog: Catalog;
+  /** The guide as rendered; null where the guide door did not answer. */
+  guide: string | null;
+  /** The registry's epoch and the pack the catalog was read at (`markOf`). */
+  mark: string;
+  /** The pack the guide was read with (`packOf`). */
+  pack: string;
+}
+
+const cache = new Map<string, Held>();
+
+/** The pack a catalog serves; the guide's grounding moves with it, never with the data. */
+const packOf = (c: Catalog): string => `${c.pack?.name ?? ""}@${c.pack?.version ?? ""}`;
+
+/** What a catalog was read at: the registry's epoch, which moves with every change of its data, and the pack it serves. */
+const markOf = (c: Catalog): string => `${c.epoch ?? "?"}|${packOf(c)}`;
 
 /** The catalog the prelude fetched for a person, when it did; a tool answers an axis's values from it. */
 export function catalogOf(key: string): Catalog | null {
-  return catalogs.get(key) ?? null;
+  return cache.get(key)?.catalog ?? null;
 }
 
 /** The prelude text already fetched for a person, when it was: a render reads it without a call, so it can sit in the instructions and stay the same across turns and conversations. */
 export function preludeOf(key: string): string | null {
-  return cache.get(key) ?? null;
+  return cache.get(key)?.text ?? null;
 }
 
+/** The guide as rendered; null where its door did not answer. Never rejects: on a first read it starts beside the catalog, and a catalog read that throws leaves it unawaited. */
+async function readGuide(seam: Seam, ctx: { toolCallId: string; phase: string }): Promise<string | null> {
+  try {
+    const guide = await seam.call({
+      method: "GET",
+      path: "/api/ask/guide",
+      toolCallId: `${ctx.toolCallId}-guide`,
+      phase: ctx.phase,
+    });
+    return guide.kind === "ok" ? renderGuide(guide.body as Guide) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A prelude's text without its first line, which names the epoch: a text that differs only there is the same summary. */
+const withoutHead = (text: string): string => text.replace(/^## The registry \([^)]*\)\n?/u, "");
+
 /**
- * The prelude of one run: the catalog, every page of its levels' fields, and the guide through the seam, cached
- * per epoch and person for the process's life. Two calls of the grant on the first run of an epoch, and one for
- * each further page of a level's fields; none after.
+ * The prelude of one run: the catalog, every page of its levels' fields, and the guide through the seam, kept per
+ * person. Kept, it is given as it is; asked `fresh` (each turn of the one chat, each conversation opened), the
+ * catalog's first page is read again, one call, and where the registry's epoch or the pack moved since, the summary
+ * is made again from the new catalog, so a cohort or dataset made while the assistant runs is in the next turn's
+ * summary (2026-12-05: two cohorts made after a start were missing a week later, and the search said one was not
+ * there). The guide is read again only when the pack moved. A read that fails keeps the last one.
  */
 export async function prelude(
   seam: Seam,
   key: string,
   ctx: { toolCallId: string; phase: string },
+  o: { fresh?: boolean } = {},
 ): Promise<string> {
   const have = cache.get(key);
-  if (have) return have;
-  const [cat, guide] = await Promise.all([
-    seam.call({
-      method: "GET",
-      path: "/api/ask/catalog",
-      toolCallId: `${ctx.toolCallId}-catalog`,
-      phase: ctx.phase,
-    }),
-    seam.call({
-      method: "GET",
-      path: "/api/ask/guide",
-      toolCallId: `${ctx.toolCallId}-guide`,
-      phase: ctx.phase,
-    }),
-  ]);
-  let catalog: Catalog | null = null;
-  if (cat.kind === "ok") {
-    catalog = (cat.body ?? {}) as Catalog;
-    if (catalog.levels?.some((l) => l.next))
-      catalog = { ...catalog, levels: await wholeLevels(seam, catalog.levels, ctx) };
+  if (have && !o.fresh) return have.text;
+  // the first read takes the guide beside the catalog, as it always did; a fresh one only when the pack moved
+  const guideFirst = have ? null : readGuide(seam, ctx);
+  const cat = await seam.call({
+    method: "GET",
+    path: "/api/ask/catalog",
+    toolCallId: `${ctx.toolCallId}-catalog`,
+    phase: ctx.phase,
+  });
+  if (cat.kind !== "ok") {
+    if (have) return have.text;
+    // no catalog: the guide alone, kept for no one, so the next run reads again
+    return (await guideFirst) ?? "";
   }
-  const parts: string[] = [];
-  if (catalog) parts.push(renderCatalog(catalog));
-  if (guide.kind === "ok") parts.push(renderGuide(guide.body as Guide));
+  let catalog = (cat.body ?? {}) as Catalog;
+  const mark = markOf(catalog);
+  // a catalog that names no epoch cannot say it is unchanged: it is made again
+  if (have && typeof catalog.epoch === "number" && have.mark === mark) return have.text;
+  if (catalog.levels?.some((l) => l.next))
+    catalog = { ...catalog, levels: await wholeLevels(seam, catalog.levels, ctx) };
+  const pack = packOf(catalog);
+  const guide = guideFirst
+    ? await guideFirst
+    : have && have.pack === pack && have.guide !== null
+      ? have.guide
+      : await readGuide(seam, ctx);
+  const parts: string[] = [renderCatalog(catalog)];
+  if (guide !== null) parts.push(guide);
   const text = parts.join("\n\n");
-  if (catalog) {
-    cache.set(key, text);
-    catalogs.set(key, catalog);
+  // the epoch moves with every write; where the pack and the rest of the summary did not, the text told before is kept, so the
+  // instructions a station carries it in stay the same and a runtime's prefix cache serves them
+  if (have && have.pack === pack && withoutHead(have.text) === withoutHead(text)) {
+    cache.set(key, { ...have, catalog, mark });
+    return have.text;
   }
+  cache.set(key, { text, catalog, guide, mark, pack });
   return text;
 }
 
-/** Warm the prelude for a person before their first turn, so the first render finds it; a failure is logged and the render falls back to a signal. */
+/** Warm the prelude for a person as a conversation opens, so its first render finds it as the registry is now; a failure is logged and the render falls back to a signal. */
 export async function warmPrelude(seam: Seam, key: string): Promise<void> {
-  if (cache.has(key)) return;
   try {
-    await prelude(seam, key, { toolCallId: "prelude", phase: "resolve" });
+    await prelude(seam, key, { toolCallId: "prelude", phase: "resolve" }, { fresh: true });
   } catch (e) {
     console.error(`the prelude did not warm: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -446,5 +491,4 @@ export async function warmPrelude(seam: Seam, key: string): Promise<void> {
 
 export function forgetPrelude(): void {
   cache.clear();
-  catalogs.clear();
 }
