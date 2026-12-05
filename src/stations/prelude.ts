@@ -408,15 +408,23 @@ export function preludeOf(key: string): string | null {
   return cache.get(key)?.text ?? null;
 }
 
+/** The guide as rendered; null where its door did not answer. Never rejects: on a first read it starts beside the catalog, and a catalog read that throws leaves it unawaited. */
 async function readGuide(seam: Seam, ctx: { toolCallId: string; phase: string }): Promise<string | null> {
-  const guide = await seam.call({
-    method: "GET",
-    path: "/api/ask/guide",
-    toolCallId: `${ctx.toolCallId}-guide`,
-    phase: ctx.phase,
-  });
-  return guide.kind === "ok" ? renderGuide(guide.body as Guide) : null;
+  try {
+    const guide = await seam.call({
+      method: "GET",
+      path: "/api/ask/guide",
+      toolCallId: `${ctx.toolCallId}-guide`,
+      phase: ctx.phase,
+    });
+    return guide.kind === "ok" ? renderGuide(guide.body as Guide) : null;
+  } catch {
+    return null;
+  }
 }
+
+/** A prelude's text without its first line, which names the epoch: a text that differs only there is the same summary. */
+const withoutHead = (text: string): string => text.replace(/^## The registry \([^)]*\)\n?/u, "");
 
 /**
  * The prelude of one run: the catalog, every page of its levels' fields, and the guide through the seam, kept per
@@ -449,7 +457,8 @@ export async function prelude(
   }
   let catalog = (cat.body ?? {}) as Catalog;
   const mark = markOf(catalog);
-  if (have && have.mark === mark) return have.text;
+  // a catalog that names no epoch cannot say it is unchanged: it is made again
+  if (have && typeof catalog.epoch === "number" && have.mark === mark) return have.text;
   if (catalog.levels?.some((l) => l.next))
     catalog = { ...catalog, levels: await wholeLevels(seam, catalog.levels, ctx) };
   const pack = packOf(catalog);
@@ -461,6 +470,12 @@ export async function prelude(
   const parts: string[] = [renderCatalog(catalog)];
   if (guide !== null) parts.push(guide);
   const text = parts.join("\n\n");
+  // the epoch moves with every write; where the pack and the rest of the summary did not, the text told before is kept, so the
+  // instructions a station carries it in stay the same and a runtime's prefix cache serves them
+  if (have && have.pack === pack && withoutHead(have.text) === withoutHead(text)) {
+    cache.set(key, { ...have, catalog, mark });
+    return have.text;
+  }
   cache.set(key, { text, catalog, guide, mark, pack });
   return text;
 }

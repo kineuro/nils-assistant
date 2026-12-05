@@ -31,7 +31,8 @@ const station: Station = {
 };
 
 interface Engine {
-  epoch: number;
+  /** The registry's epoch; absent, the catalog names none. */
+  epoch?: number;
   pack: string;
   cohorts: { name: string; members: number; created_at: string }[];
   /** The catalog door answers this status; 200 by default. */
@@ -58,7 +59,7 @@ function seamOver(engine: Engine) {
       if (u.pathname === "/api/ask/catalog") {
         if (engine.status && engine.status !== 200) return json(engine.status, { error: "down" });
         return json(200, {
-          epoch: engine.epoch,
+          ...(engine.epoch === undefined ? {} : { epoch: engine.epoch }),
           pack: { name: "mri", version: engine.pack },
           levels: [
             {
@@ -196,6 +197,50 @@ describe("the registry summary", () => {
     engine.epoch = 2;
     await warmPrelude(seam, "p1");
     expect(preludeOf("p1")).toContain("multiple_ms (5 members)");
+  });
+
+  it("keeps the text told before when only the epoch moved, and the new catalog under it", async () => {
+    const engine: Engine = {
+      epoch: 1,
+      pack: "1.5.3",
+      cohorts: [{ name: "iaid", members: 10, created_at: MADE }],
+    };
+    const { seam } = seamOver(engine);
+    const first = await prelude(seam, "p1", ctx);
+    engine.epoch = 2;
+    expect(await prelude(seam, "p1", ctx, { fresh: true })).toBe(first);
+    expect(catalogOf("p1")?.epoch).toBe(2);
+    // and a change after it is still seen
+    engine.epoch = 3;
+    engine.cohorts[0] = { name: "iaid", members: 11, created_at: MADE };
+    expect(await prelude(seam, "p1", ctx, { fresh: true })).toContain("iaid (11 members)");
+  });
+
+  it("is made again when the catalog names no epoch", async () => {
+    const engine: Engine = { pack: "1.5.3", cohorts: [{ name: "iaid", members: 10, created_at: MADE }] };
+    const { seam } = seamOver(engine);
+    await prelude(seam, "p1", ctx);
+    engine.cohorts.push({ name: "kipro", members: 3, created_at: MADE });
+    expect(await prelude(seam, "p1", ctx, { fresh: true })).toContain("kipro (3 members)");
+  });
+
+  it("leaves no rejection unhandled when the catalog's read throws on a first read", async () => {
+    let guideRejected = false;
+    const seam = {
+      call: async (c: { path: string }) => {
+        if (c.path === "/api/ask/guide") {
+          await new Promise((r) => setTimeout(r, 20));
+          guideRejected = true;
+          throw new Error("the guide's read broke");
+        }
+        throw new Error("the catalog's read broke");
+      },
+    } as unknown as Seam;
+    await expect(prelude(seam, "p1", ctx)).rejects.toThrow("the catalog's read broke");
+    // the guide's read, started beside it, ends after: its failure is kept as no guide, never left unhandled
+    await new Promise((r) => setTimeout(r, 60));
+    expect(guideRejected).toBe(true);
+    expect(preludeOf("p1")).toBeNull();
   });
 });
 
