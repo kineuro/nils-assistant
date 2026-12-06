@@ -14,6 +14,7 @@ import type { HeldShape, ProbeCandidate } from "../stations/identity-check.ts";
 import type { Prediction } from "../stations/keyword-tune.ts";
 import { initialState, Machine } from "../stations/machine.ts";
 import type { Manifest } from "../stations/manifest.ts";
+import type { CatalogCohort } from "../stations/prelude.ts";
 import type { ChangeKind } from "./changes.ts";
 import { noteNumbers } from "./numbers.ts";
 import type { TurnOutputs } from "./workspace.ts";
@@ -40,6 +41,16 @@ export interface StageCounts {
   final: number[];
   /** A step's count, with what it was: before or after a step, or a stage of the funnel. */
   steps: { n: number; at: string }[];
+}
+
+/**
+ * The people of a grouped answer (the membership round, 2026-12-06): the distinct subjects over all its groups, the
+ * sum of each group's own, and whether the groups overlap (a person counted under more than one).
+ */
+export interface People {
+  distinct: number;
+  in_groups: number;
+  overlap: boolean;
 }
 
 export interface TurnState {
@@ -127,6 +138,16 @@ export interface TurnState {
    * answer says the steps could not be counted, and that the number is unchecked step by step.
    */
   uncounted: number[];
+  /**
+   * The people of the grouped answers the turn read, by question (2026-12-06): an answer from one whose groups
+   * overlap states the distinct total and says they overlap (src/one/checks.ts).
+   */
+  people: Map<number, People>;
+  /**
+   * The cohorts the words name whose summary line says how their members joined (2026-12-06): an answer that states
+   * that line's numbers is answered from the facts and needs no question.
+   */
+  cohortLines: CatalogCohort[];
 }
 
 export interface Rehearsal {
@@ -174,6 +195,12 @@ export interface ConversationState {
   datasets: string[];
   /** The names that are a cohort's and a dataset's that the person's words last read as the cohort: a follow-up keeps it. */
   cohorts: string[];
+  /**
+   * The names the last turn that read a result showed as a dataset: a dataset clause of its question, or a row of a
+   * table per dataset (2026-12-06). A name that is also a cohort's keeps the dataset reading in the next turn,
+   * unless its words call it a cohort. `turn` is the conversation's turn that showed them.
+   */
+  shown: { turn: number; names: string[] };
   /** The stored values of the fields the conversation looked up with the registry's search (src/one/spellings.ts). */
   looked: Map<string, { values: string[]; truncated: boolean }>;
   /**
@@ -224,6 +251,8 @@ export function newTurn(conversation: string, message: string, now = Date.now())
     heldBack: [],
     known: new Set(),
     uncounted: [],
+    people: new Map(),
+    cohortLines: [],
   };
   noteNumbers(t.known, message);
   turns.set(conversation, t);
@@ -251,6 +280,7 @@ export function conversationOf(id: string): ConversationState {
       documents: [],
       datasets: [],
       cohorts: [],
+      shown: { turn: 0, names: [] },
       looked: new Map(),
       headerText: new Map(),
       known: new Set(),

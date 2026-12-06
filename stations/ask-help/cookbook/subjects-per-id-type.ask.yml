@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# question: How many subjects hold an ID of each type, and how many people is that in all?
+# synthetic: written for the cookbook, not a gold of the bench
+ast_version: 1
+name: subjects per ID type
+scheme: default
+sets:
+  people: {grain: subject}
+  # a subject with IDs of two types is counted under each: the answer gives the result's distinct subjects as the
+  # people in all, and says the types overlap
+  per_type:
+    grain: group
+    group: {of: people, by: [["field", {}, "id_types"]]}
+    bind:
+      n_subjects: ["count", {set: people}]
+keep: [per_type]
+out:
+  set: per_type
+  level: aggregate
+  columns:
+    - ["field", {}, "id_types"]
+    - ["field", {}, "n_subjects"]
+  order: [[["field", {}, "n_subjects"], desc]]

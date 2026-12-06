@@ -37,7 +37,7 @@ import { isSummarize, summarizeCompaction } from "../host/summarize.ts";
 import { providerId } from "../providers/kvasir.ts";
 import { engineAuthOff, subjectOfConversation, theLineage, theNotes } from "../seam/for.ts";
 import { type HeldMemory, heldFor } from "../stations/memory.ts";
-import { catalogOf, prelude } from "../stations/prelude.ts";
+import { type CatalogCohort, catalogOf, prelude } from "../stations/prelude.ts";
 import { CARD_OF, theChanges } from "./changes.ts";
 import { complaintsOf, readable, SILENT_BACK, sendBack, validator } from "./checks.ts";
 import {
@@ -53,8 +53,10 @@ import {
   lineOf,
   namesOnly,
   readDatasets,
+  shownNote,
 } from "./datasets.ts";
 import { factsOf, factsSummary, TOLD_NOTHING, type Told, toldSince } from "./facts.ts";
+import { citesCohort, cohortHint, cohortsAnswered } from "./members.ts";
 import { memoryFacts } from "./memory.ts";
 import { type Access, grantsLine, type Mounted, mountFor, SKILL_ORDER } from "./mount.ts";
 import { noteNumbers } from "./numbers.ts";
@@ -115,7 +117,7 @@ const RULES = `You are NILS, the assistant of a neuroimaging research registry. 
 
 How you work
 - Each turn brings facts from the host: what the registry holds and the datasets its scans came from (sent once, and again when they change), what this person may do here, and a hint read from their words. They are true now; trust them over what you remember.
-- A question about what the registry holds (which cohorts and datasets there are and their sizes, which clinical scores, disease courses and kinds of scans it records) is answered straight from the facts, with no tool and no skill. A dataset is not a cohort: how many subjects, visits or scans one dataset holds is its count in the facts.
+- A question about what the registry holds (which cohorts and datasets there are and their sizes, how a cohort's members joined and their tiers where its line says them, which clinical scores, disease courses and kinds of scans it records) is answered straight from the facts, with no tool and no skill. A dataset is not a cohort: how many subjects, visits or scans one dataset holds is its count in the facts.
 - A question that asks for data (how many subjects, sessions or scans meet a condition, which ones, a list, a value, the subjects of one cohort) goes through the find-data skill and a drafted question, even when the summary seems to hold the number or they ask only what you would look for: the person gets the question to keep.
 - A subject the person names by an ID (Ctrl0042, a hospital or study ID) is turned into its subject code with subject_resolve first, and the question is asked of that subject; never answer for a whole cohort instead. A subject code is no ID and needs no resolving.
 - For anything else, first activate the one skill that fits and follow it. When the person changes task, change skill; the same chat goes on.
@@ -367,16 +369,24 @@ export function guardEveryCall(): void {
 
 // ------------------------------------------------------------------ the agent
 
-/** The datasets a turn's hint is about: those the words name in a question of the data, or those a follow-up keeps. */
-type About = { kind: "named" | "carried"; list: readonly DatasetFact[] } | null;
+/**
+ * What a turn's hint is about: the datasets the words name in a question of the data, or those a follow-up keeps;
+ * else the cohorts the words name whose summary line says how their members joined (2026-12-06).
+ */
+type About =
+  | { kind: "named" | "carried"; list: readonly DatasetFact[] }
+  | { kind: "cohort"; cohorts: readonly CatalogCohort[] }
+  | null;
 function aboutOf(
   r: ReturnType<typeof routeOf>,
   m: Mounted,
   named: readonly DatasetFact[],
   carried: readonly DatasetFact[],
+  cohorts: readonly CatalogCohort[] = [],
 ): About {
   if (r.summary || r.jobs || r.file) return null;
   if (named.length && (r.skill === null || r.skill === "find-data")) return { kind: "named", list: named };
+  if (cohorts.length && (r.skill === null || r.skill === "find-data")) return { kind: "cohort", cohorts };
   if (carried.length && m.skills.includes("find-data")) return { kind: "carried", list: carried };
   return null;
 }
@@ -402,6 +412,15 @@ function hintFor(
           ? "Anything narrower (a kind of scan, a date, a score) goes to the find agent with the task tool, with the dataset named."
           : "Anything narrower (a kind of scan, a date, a score) is a question that names the dataset: activate the find-data skill and draft it.",
       steps,
+    );
+  if (about?.kind === "cohort")
+    return cohortHint(
+      about.cohorts,
+      !find
+        ? "This person may not look up data beyond that line."
+        : arm === "subagent"
+          ? "Anything narrower (a kind of scan, a date, a score) goes to the find agent with the task tool, with the cohort named."
+          : "Anything narrower (a kind of scan, a date, a score) is a question of the cohort's members: activate the find-data skill and draft it.",
     );
   if (about?.kind === "carried")
     return carriedHint(
@@ -676,11 +695,17 @@ export function oneAgent(o: OneOptions): ((props: { id: string }) => string) & {
       current.datasets = [...named, ...carried].map((x) => x.name);
       // what a draft of this turn is held to
       current.readings = read.readings;
-      // the datasets the hint is about get their steps, read once a turn; the ones too slow are left out
-      const about = aboutOf(route, mounted, named, carried);
+      // the datasets the hint is about get their steps, read once a turn; the ones too slow are left out. Words that
+      // name a cohort whose summary line says how its members joined are answered from that line (2026-12-06)
+      const answered = cohortsAnswered(message, catalogOf(subject)?.cohorts, [
+        ...read.asDataset,
+        ...read.shown,
+      ]);
+      current.cohortLines = answered;
+      const about = aboutOf(route, mounted, named, carried, answered);
       const steps = mounted.tools.includes("registry_describe")
         ? await Promise.all(
-            (about?.list ?? []).slice(0, STEPS_READ).map(async (x) => {
+            (about && "list" in about ? about.list : []).slice(0, STEPS_READ).map(async (x) => {
               const read = readSteps({
                 turn: current,
                 dataset: x.name,
@@ -723,7 +748,7 @@ export function oneAgent(o: OneOptions): ((props: { id: string }) => string) & {
           steps.filter((s): s is string => s !== null),
         )}${
           mounted.skills.includes("find-data")
-            ? `${cohortNote(read.cohorts)}${follows ? cohortKeptNote(read.keptCohorts) : ""}${datasetNote(read.asDataset)}${timeNote(timeReading(message), lengthUnit(message))}`
+            ? `${cohortNote(read.cohorts)}${follows ? cohortKeptNote(read.keptCohorts) : ""}${datasetNote(read.asDataset)}${shownNote(read.shown)}${timeNote(timeReading(message), lengthUnit(message))}`
             : ""
         }`,
         // record 55 K6: a card, a result, a cohort or a saved selection named with @, and the tool that reads it
@@ -757,13 +782,15 @@ export function oneAgent(o: OneOptions): ((props: { id: string }) => string) & {
           convo,
           conversation: id,
           validate: t.drafted.length ? validator(() => oneSeam("ask-help", id)) : null,
-          // a dataset's own count in all is the facts' and needs no question; any other number does
-          hinted: citesCount(
-            answerOf(t),
-            (knownDatasets(subject) ?? []).filter((x) => t.datasets.includes(x.name)),
-          )
-            ? null
-            : ((r) => (r && mounted.skills.includes(r) ? r : null))(routeOf(t.message).skill),
+          // a dataset's own count in all is the facts' and needs no question, and so is what a cohort's line in the
+          // summary says of its members (2026-12-06); any other number does
+          hinted:
+            citesCount(
+              answerOf(t),
+              (knownDatasets(subject) ?? []).filter((x) => t.datasets.includes(x.name)),
+            ) || citesCohort(answerOf(t), t.cohortLines)
+              ? null
+              : ((r) => (r && mounted.skills.includes(r) ? r : null))(routeOf(t.message).skill),
         });
         if (complaints.length) {
           t.nudges += 1;
