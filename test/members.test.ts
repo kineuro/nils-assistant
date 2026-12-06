@@ -528,6 +528,9 @@ describe("words that name a cohort whose line answers them", () => {
       ),
     ).toBe(true);
     expect(citesCohort("study-a holds 4,321 scans.", named)).toBe(false);
+    // the digits of a reason's date, and a count under ten, are no citation of the line
+    expect(citesCohort("study-a has 2 sites, and 11 scans were taken on the 5th.", named)).toBe(false);
+    expect(citesCohort("207 of them hold usable images.", named)).toBe(true);
     // a name read as the dataset, or a cohort whose line says nothing more, is none
     expect(cohortsAnswered("Tell me about study-a", COHORTS, ["study-a"])).toEqual([]);
     expect(cohortsAnswered("Tell me about study-a", OLD_COHORTS)).toEqual([]);

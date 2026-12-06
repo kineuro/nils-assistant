@@ -69,7 +69,9 @@ const OVERLAP_SAID =
 
 /** Whether an answer states a number, as digits, grouped in thousands or not. */
 function states(answer: string, n: number): boolean {
-  for (const m of answer.replace(/[*_`]/gu, "").matchAll(/\d{1,3}(?:[,\u00a0\u2009\u202f ]\d{3})+(?!\d)|\d+/gu))
+  for (const m of answer
+    .replace(/[*_`]/gu, "")
+    .matchAll(/\d{1,3}(?:[,\u00a0\u2009\u202f ]\d{3})+(?!\d)|\d+/gu))
     if (Number(m[0].replace(/\D/gu, "")) === n) return true;
   return false;
 }
@@ -176,12 +178,20 @@ export function cohortHint(cohorts: readonly CatalogCohort[], then: string): str
 
 /** Whether an answer states a number of the cohort lines the hint gave: an answer from the summary, which needs no question. */
 export function citesCohort(answer: string, cohorts: readonly CatalogCohort[]): boolean {
+  // the line's counts only (members, each way in, the tiers, each cohort shared), never digits of a reason's text;
+  // a count under ten, such as "2 sites" would match, says nothing of where an answer came from
   const own = new Set<number>();
+  const add = (x: unknown) => {
+    const n = whole(x);
+    if (n !== null && n >= 10) own.add(n);
+  };
   for (const c of cohorts) {
-    if (typeof c.members === "number") own.add(c.members);
-    for (const m of (membershipText(c) ?? "").matchAll(/\b\d+\b/gu)) own.add(Number(m[0]));
+    add(c.members);
+    for (const j of Array.isArray(c.joined) ? c.joined : []) add(rec(j).members);
+    for (const v of Object.values(rec(c.tiers))) add(v);
+    for (const s of Array.isArray(c.shared) ? c.shared : []) add(rec(s).members);
   }
-  for (const n of own) if (n > 0 && states(answer, n)) return true;
+  for (const n of own) if (states(answer, n)) return true;
   return false;
 }
 
