@@ -105,10 +105,17 @@ export interface Catalog {
   }[];
   diseases?: { name: string; courses?: string[] }[];
   namespaces?: string[];
+  /** The ID types an answer may name, the values of the subject field `id_types` (the membership round, 2026-12-06). */
+  id_types?: string[];
   /** Since the engine's catalog of 2026-10-12, when each was made (`YYYY-MM-DDTHH:MM:SSZ`). */
-  cohorts?: { name: string; owner?: string; members?: number; created_at?: string }[];
-  /** Wave 7a: the datasets in force, by name, that the ask's `dataset` field compares with. */
-  datasets?: string[];
+  cohorts?: CatalogCohort[];
+  /**
+   * Wave 7a: the datasets in force, by name, that the ask's `dataset` field compares with; since the membership
+   * round (2026-12-06) an engine may give each as a record with the distinct subjects whose files it holds.
+   */
+  datasets?: (string | { name: string; subjects?: number })[];
+  /** The registry's distinct subjects in all, each person once, and their tiers (the membership round, 2026-12-06). */
+  subjects?: { distinct?: number; tiers?: Tiers };
   schemes?: { name: string; digest?: string; window_days?: number; anchor?: string }[];
   roles?: string[];
   pick_models?: string[];
@@ -116,6 +123,29 @@ export interface Catalog {
   presets?: { name: string; days: number }[];
   functions?: Record<string, string[]>;
   comparability_levels?: { name: string; description?: string }[];
+}
+
+/** How many subjects hold only IDs, other data only, or a usable image (the engine's `data_tier`). */
+export interface Tiers {
+  ids_only?: number;
+  other_data?: number;
+  usable_images?: number;
+}
+
+/**
+ * A cohort as the catalog gives it. Since the membership round (2026-12-06) also how its members joined (one row a
+ * dataset whose bring-in added them, or `by_hand`), their tiers, and how many of them are members of each other
+ * cohort; each absent on an older engine.
+ */
+export interface CatalogCohort {
+  name: string;
+  owner?: string;
+  members?: number;
+  created_at?: string;
+  /** `through` is null for a bring-in whose dataset the registry no longer holds. */
+  joined?: { through: string | null; members: number; reason?: string }[];
+  tiers?: Tiers;
+  shared?: { cohort: string; members: number }[];
 }
 
 export interface Guide {
@@ -196,6 +226,91 @@ export function cohortsByMade(
     .filter((x): x is { name: string; made: string; i: number } => x.made !== null)
     .sort((a, b) => (a.made < b.made ? -1 : a.made > b.made ? 1 : a.i - b.i))
     .map(({ name, made }) => ({ name, made }));
+}
+
+// ------------------------------------------------------------------ who belongs (the membership round, 2026-12-06)
+
+const countOf = (x: unknown): number | null =>
+  typeof x === "number" && Number.isFinite(x) && x >= 0 ? Math.trunc(x) : null;
+const wordOf = (x: unknown): string | null =>
+  typeof x === "string" && x.trim() ? x.replace(/\s+/gu, " ").trim() : null;
+const isRec = (x: unknown): x is Record<string, unknown> =>
+  Boolean(x) && typeof x === "object" && !Array.isArray(x);
+
+/** The most characters of a hand-added membership's reason the summary carries. */
+export const REASON_CHARS = 60;
+
+/** The tiers in plain words, the usable images first; null where the catalog gives none. */
+export function tiersText(t: unknown): string | null {
+  if (!isRec(t)) return null;
+  const parts = (
+    [
+      ["usable_images", "with usable images"],
+      ["other_data", "with other data only"],
+      ["ids_only", "with IDs only"],
+    ] as const
+  ).flatMap(([k, words]) => {
+    const n = countOf(t[k]);
+    return n === null ? [] : [`${n} ${words}`];
+  });
+  return parts.length ? parts.join(", ") : null;
+}
+
+/**
+ * What the catalog says of a cohort's members beyond their number, in a few words: how they joined (the dataset
+ * that brought each in, or by hand, with its reason), their tiers, and how many are members of each other cohort;
+ * null where it says none of it (an engine from before the membership round). Read leniently: a row that is not
+ * what the contract says is left out, never a crash.
+ */
+export function membershipText(c: CatalogCohort): string | null {
+  const joined = (Array.isArray(c.joined) ? c.joined : []).flatMap((j: unknown) => {
+    if (!isRec(j)) return [];
+    // a bring-in whose dataset is gone has no name, and its members still count
+    const through = j.through === null ? "a dataset now gone" : wordOf(j.through);
+    const n = countOf(j.members);
+    if (through === null || n === null) return [];
+    const reason = wordOf(j.reason)?.replace(/;/gu, ",") ?? null;
+    const why = reason
+      ? ` (${reason.length > REASON_CHARS ? `${reason.slice(0, REASON_CHARS).trimEnd()}…` : reason})`
+      : "";
+    return [`${through === "by_hand" ? "by hand" : through} ${n}${why}`];
+  });
+  const shared = (Array.isArray(c.shared) ? c.shared : []).flatMap((s: unknown) => {
+    if (!isRec(s)) return [];
+    const other = wordOf(s.cohort);
+    const n = countOf(s.members);
+    return other === null || n === null || n === 0 ? [] : [`${other} ${n}`];
+  });
+  const tiers = tiersText(c.tiers);
+  const parts = [
+    joined.length ? `joined through ${joined.join(", ")}` : null,
+    tiers,
+    shared.length ? `members also in ${shared.join(", ")}` : null,
+  ].filter((x): x is string => x !== null);
+  return parts.length ? parts.join("; ") : null;
+}
+
+/** What the cohort lines of the summary say once, above them, when the catalog says how members joined. */
+export const COHORTS_HEAD =
+  "Cohorts, one line each (who belongs: a member is one subject, counted once; joined through is the dataset that brought the member in, a site's bring-in, or by hand; a dataset is where files came from and may hold copies of other cohorts' members' files):";
+
+/** One cohort in a line of the summary: its members, how they joined, their tiers, and who it shares. */
+export function cohortLine(c: CatalogCohort): string {
+  const more = membershipText(c);
+  return `Cohort ${c.name}: ${c.members ?? "?"} members${more ? `; ${more}` : ""}`;
+}
+
+/** The registry's distinct subjects in all with their tiers, in a line; null where the catalog does not give them. */
+export function peopleLine(s: Catalog["subjects"]): string | null {
+  const n = isRec(s) ? countOf(s.distinct) : null;
+  if (n === null) return null;
+  const tiers = tiersText(s?.tiers);
+  return `Subjects in the registry in all, each counted once whatever cohorts they are in: ${n}${tiers ? `; ${tiers}` : ""}`;
+}
+
+/** A dataset's name as the catalog lists it: a name, or a record with one. */
+export function catalogDatasetName(d: unknown): string | null {
+  return wordOf(isRec(d) ? d.name : d);
 }
 
 /**
@@ -346,9 +461,15 @@ export function renderCatalog(c: Catalog): string {
       `Diseases and courses: ${c.diseases.map((d) => `${d.name} [${(d.courses ?? []).join(", ")}]`).join("; ")}`,
     );
   if (c.cohorts?.length) {
-    out.push(
-      `Cohorts (by name): ${c.cohorts.map((x) => `${x.name} (${x.members ?? "?"} members)`).join(", ")}`,
-    );
+    // how the members joined, their tiers and who a cohort shares: a line each, where the catalog says it
+    // (2026-12-06: a per-site count grouped the scans by dataset and lost the members with no usable image)
+    if (c.cohorts.some((x) => membershipText(x) !== null)) {
+      out.push(COHORTS_HEAD);
+      for (const x of c.cohorts) out.push(cohortLine(x));
+    } else
+      out.push(
+        `Cohorts (by name): ${c.cohorts.map((x) => `${x.name} (${x.members ?? "?"} members)`).join(", ")}`,
+      );
     // when each was made (round 4, 2026-10-12): "which cohort was made third" had no list to read
     const made = cohortsByMade(c.cohorts);
     if (made.length)
@@ -356,13 +477,18 @@ export function renderCatalog(c: Catalog): string {
         `Cohorts in the order they were made: ${made.map((x) => `${x.name} (made ${x.made})`).join(", ")}`,
       );
   }
+  const people = peopleLine(c.subjects);
+  if (people) out.push(people);
   if (c.schemes?.length)
     out.push(`Session schemes: ${c.schemes.map((s) => s.name).join(", ")} (write \`scheme: default\`)`);
   if (c.roles?.length)
     out.push(
       `Roles a pick may name: ${c.roles.join(", ")}; pick models: ${(c.pick_models ?? []).join(", ")}`,
     );
-  if (c.namespaces?.length) out.push(`Identifier namespaces: ${c.namespaces.join(", ")}`);
+  // the ID types an answer may name, where the catalog lists them: the namespaces and the registry's own
+  if (c.id_types?.length)
+    out.push(`ID types a subject may hold (the values of the field id_types): ${c.id_types.join(", ")}`);
+  else if (c.namespaces?.length) out.push(`Identifier namespaces: ${c.namespaces.join(", ")}`);
   if (c.presets?.length)
     out.push(`Window presets: ${c.presets.map((p) => `${p.name} = ${p.days} days`).join(", ")}`);
   if (c.functions) {

@@ -11,6 +11,7 @@ import type { HeldBack } from "../seam/shaped.ts";
 import { heldReading, shapeCounts } from "../stations/identity-check.ts";
 import { ladderStore } from "../stations/operator.ts";
 import { saysNotThere } from "./datasets.ts";
+import { overlapComplaint } from "./members.ts";
 import { countsNotGiven, countsStated, noteNumbers } from "./numbers.ts";
 import {
   answerOf,
@@ -21,7 +22,7 @@ import {
   slowDocument,
   type TurnState,
 } from "./state.ts";
-import { alikePairs, EMPTIED_WARNING, NARROW_WARNING } from "./tools.ts";
+import { alikePairs, EMPTIED_WARNING, NARROW_WARNING, PEOPLE_DROPPED } from "./tools.ts";
 import { unplainWords } from "./words.ts";
 
 const SQL =
@@ -289,7 +290,9 @@ export function cohortSaidComplaint(t: TurnState, answer: string): string | null
  * (`reversed_dates`) or a sequence read after its rows were cut (`sequence_inherited`), which mean the count is not
  * what was asked, a filter narrower than the person's word (`narrow_value`), whose count is right only where the
  * words ask for the fine value alone, or a set emptied by two conditions that never hold together (`emptied_by`),
- * whose none is the answer only where the words put both on that item. Null when the question the answer keeps carries no such warning, or when the
+ * whose none is the answer only where the words put both on that item, or subjects counted through the kinds of scan the
+ * registry adds by default (`people_dropped_by_default`), right only where the words ask for subjects with images and
+ * the answer says so. Null when the question the answer keeps carries no such warning, or when the
  * model drafted again and the warning came a second time: then the tool told it to answer and say so, and nothing
  * loops. The turn is sent back by its checks once at most, so this complaint is made once.
  */
@@ -308,12 +311,21 @@ export function flawedComplaint(t: TurnState, answer: string): string | null {
   const emptied = codes.includes(EMPTIED_WARNING)
     ? `document ${kept} was stored with the warning ${EMPTIED_WARNING}: one of its sets keeps no row because two of its conditions never hold together. Unless the person's words put both on that item, leave out the clause the warning named (the item as a set of its own, with the conditions that do apply to it) and draft it again, then answer from the new count and say in one clause which condition was left off which item; where they do, say in the answer which two conditions never hold together`
     : null;
-  const wrong = codes.filter((c) => c !== NARROW_WARNING && c !== EMPTIED_WARNING);
+  // people counted through the default kinds of scan: right only where the words ask for people with images
+  const dropped =
+    codes.includes(PEOPLE_DROPPED) && !WITH_IMAGES.test(answer)
+      ? `document ${kept} was stored with the warning ${PEOPLE_DROPPED}: the kinds of scan counted by default left out subjects with no such image. Unless the person's words ask only for subjects with images, count the subjects at the subject grain with no stack set and draft it again, then answer from the new count; where they do, say plainly that the count is of subjects with images of those kinds`
+      : null;
+  const wrong = codes.filter((c) => c !== NARROW_WARNING && c !== EMPTIED_WARNING && c !== PEOPLE_DROPPED);
   const count = wrong.length
     ? `document ${kept} was stored with the warning ${wrong.join(" and ")}, which means its count is not what was asked: mend the document as the warning's fix said and draft it again, then answer from the new count`
     : null;
-  return [count, emptied, narrow].filter(Boolean).join("; ");
+  return [count, emptied, narrow, dropped].filter(Boolean).join("; ");
 }
+
+/** Words that say a count of people is of those with images of the kinds counted. */
+const WITH_IMAGES =
+  /\bwith (?:usable |any |such )?(?:images?|scans?)\b|\bwho (?:have|had|hold) (?:usable |any |such )?(?:images?|scans?)\b|\bimages? of (?:those|these|the|that) kinds?\b/iu;
 
 /** A value as an answer may say it: its words whatever joins them (brain-neck, brain neck), a plural allowed. */
 function valueSaid(answer: string, value: string): boolean {
@@ -397,6 +409,9 @@ export async function complaintsOf(c: CheckContext): Promise<string[]> {
   // a question stored with a warning that its count is not what was asked: never the one the answer rests on
   const flawed = flawedComplaint(c.turn, answer);
   if (flawed) out.push(flawed);
+  // a table of people whose groups overlap: the answer gives the people once each and says so (2026-12-06)
+  const overlap = overlapComplaint(c.turn, answer);
+  if (overlap) out.push(overlap);
   // a fine value the registry read as its wider one: the answer says which was counted
   const wider = widerSaidComplaint(c.turn, answer);
   if (wider) out.push(wider);

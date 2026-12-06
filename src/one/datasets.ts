@@ -131,10 +131,13 @@ export function datasetsOf(sources: unknown, cohorts: unknown = null): DatasetFa
   return out;
 }
 
-/** Datasets known by their names alone, as the ask's catalog lists them: no state, counts or cohorts. */
+/**
+ * Datasets known by their names alone, as the ask's catalog lists them: no state, counts or cohorts. A catalog of
+ * the membership round may list each as a record with its name (2026-12-06).
+ */
 export function namesOnly(names: unknown): DatasetFact[] {
   return (Array.isArray(names) ? names : []).flatMap((n) => {
-    const name = word(n);
+    const name = word(rec(n).name) ?? word(n);
     return name
       ? [
           {
@@ -259,13 +262,19 @@ const DATASET = "data\\s?set";
  * the count moved by a few subjects. The dataset is meant when the words call the name one ("the X dataset",
  * "stored in the dataset X"), or say dataset beside no other name and do not call this one a cohort; both when they
  * call it each ("in the X cohort, the scans from the X dataset").
+ *
+ * A name the turn before showed as a dataset (`shown`: a row of a table per dataset, or a dataset clause) is the
+ * dataset too, unless the words call it a cohort, and is marked `shown` (2026-12-06): asked why two datasets of a
+ * table per dataset were counted beside a site, the chat's draft about them was sent back as a cohort's.
  */
 export function sharedReadings(
   message: string,
   datasets: readonly DatasetFact[],
   cohorts: readonly string[],
-): { name: string; as: SharedReading }[] {
+  shown: readonly string[] = [],
+): { name: string; as: SharedReading; shown?: true }[] {
   const are = new Set(cohorts.map((c) => c.toLowerCase()));
+  const before = new Set(shown.map((c) => c.toLowerCase()));
   const named = datasetsNamed(message, datasets).map((d) => d.name);
   return named
     .filter((n) => are.has(n.toLowerCase()))
@@ -277,7 +286,10 @@ export function sharedReadings(
       // the word dataset said of another name the words hold is not said of this one
       let rest = message;
       for (const other of named) if (other !== name) rest = rest.replace(calledAs(other, DATASET), " ");
-      return { name, as: /\bdata\s?sets?\b/iu.test(rest) ? ("dataset" as const) : ("cohort" as const) };
+      if (/\bdata\s?sets?\b/iu.test(rest)) return { name, as: "dataset" as const };
+      return before.has(name.toLowerCase())
+        ? { name, as: "dataset" as const, shown: true as const }
+        : { name, as: "cohort" as const };
     });
 }
 
@@ -314,6 +326,12 @@ export function cohortKeptNote(names: readonly string[]): string {
 export function datasetNote(names: readonly string[]): string {
   if (names.length === 0) return "";
   return ` The words say dataset of ${names.join(" and ")}, also a cohort's name: the question names the dataset with the field dataset, with no cohort set of that name.`;
+}
+
+/** What the hint says of a shared name the turn before showed as a dataset: the words go on about the dataset. */
+export function shownNote(names: readonly string[]): string {
+  if (names.length === 0) return "";
+  return ` The turn before showed ${names.join(" and ")} as a dataset (also a cohort's name), and the words do not call it a cohort: they go on about the dataset, named with the field dataset, with no cohort set of that name.`;
 }
 
 /** What a hint says last: which steps have run on each dataset it names (src/one/steps.ts), where they were read. */
