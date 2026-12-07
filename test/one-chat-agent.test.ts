@@ -234,6 +234,22 @@ const engine = await stubEngine((c) => {
         held_back: [],
       },
     };
+  // a table of a cohort's people per dataset, whose groups overlap (the membership round, 2026-12-06)
+  if (p === "/api/ask/draft" && JSON.stringify(c.body).includes("per dataset of"))
+    return { body: { document: 817, hash: "h", diagnosis: { funnel: [] } } };
+  if (p === "/api/ask/preview" && (c.body as { document_id?: number } | null)?.document_id === 817)
+    return {
+      body: {
+        level: "aggregate",
+        columns: ["dataset", "n_subjects"],
+        rows: [
+          ["site-1", 14],
+          ["study-b", 4],
+        ],
+        truncated: false,
+        subjects: { distinct: 15, in_groups: 18, overlap: true },
+      },
+    };
   if (p === "/api/ask/draft")
     return { body: { document: 812, hash: "h", diagnosis: [{ set: "people", rows: 24 }] } };
   if (p === "/api/ask/preview") return { body: { level: "count", columns: ["n_subjects"], rows: [[24]] } };
@@ -1205,6 +1221,75 @@ describe("the one agent remembers across conversations (2026-10-12)", () => {
       ).not.toContain("I like short answers");
     } finally {
       theNotes().pause(who, false);
+    }
+  }, 60_000);
+});
+
+describe("the one agent counts people once (the membership round, 2026-12-06)", () => {
+  it("answers a cohort from its summary line, sends back a table whose groups overlap, and keeps a dataset it showed", async () => {
+    // the catalog of an engine that says how the members joined, their tiers and who a cohort shares
+    const a = CATALOG.cohorts[0];
+    Object.assign(a, {
+      joined: [
+        { through: "site-1", members: 14 },
+        { through: "site-2", members: 10 },
+      ],
+      tiers: { ids_only: 1, other_data: 3, usable_images: 20 },
+      shared: [{ cohort: "ms-cohort-b", members: 4 }],
+    });
+    CATALOG.epoch = 4;
+    try {
+      play([{ text: "ms-cohort-a has 24 members: 14 joined through site-1 and 10 through site-2." }]);
+      const h = init(Nils, { id: "oc-members" });
+      const one = await h.read(
+        await h.dispatch("Tell me about ms-cohort-a. How many sites and per each how many subjects"),
+      );
+      const first = appended(seen[0]);
+      expect(first).toMatch(/Cohort ms-cohort-a: 24 members; joined through site-1 14, site-2 10/u);
+      expect(first).toMatch(/they name a cohort whose line in the summary says Cohort ms-cohort-a/u);
+      expect(first).toMatch(/is answered from that line, with no question drafted/u);
+      // answered from the line, with no question drafted: nothing sent it back
+      expect(one.text).toMatch(/24 members/u);
+      expect(calls).toBe(1);
+
+      // a table per dataset whose groups overlap: an answer without the people once each goes back once
+      const table =
+        'ast_version: 1\nname: subjects per dataset of ms-cohort-a\nscheme: default\nsets:\n  scope: {grain: cohort, where: [["=", {}, ["field", {}, "name"], "ms-cohort-a"]]}\n  people: {grain: subject, of: scope}\n  stacks: {grain: stack, of: people}\n  per_dataset: {grain: group, group: {of: stacks, by: [["field", {}, "dataset"]]}, bind: {n_subjects: ["distinct", {set: stacks}, ["field", {}, "subject.code"]]}}\nkeep: [per_dataset]\nout: {set: per_dataset, level: aggregate}\n';
+      play([
+        { tool: "activate_skill", args: { name: "find-data" } },
+        { tool: "query_draft", args: { text: table } },
+        { text: "site-1 has 14 subjects and study-b 4 (document 817)." },
+        {
+          text: "15 people in all, each counted once; the groups overlap: site-1 14, study-b 4 (document 817).",
+        },
+      ]);
+      const two = await h.read(await h.dispatch("And how many subjects per dataset?"));
+      expect(JSON.stringify(lastResult(seen[2]).preview)).toMatch(
+        /15 distinct subjects over all the groups, 18 counted group by group: the groups overlap/u,
+      );
+      expect(appended(seen[3])).toMatch(
+        /its groups overlap: 15 distinct subjects in all, 18 over the groups/u,
+      );
+      expect(two.text).toMatch(/15 people in all/u);
+      expect(calls).toBe(4);
+      expect(recorded("oc-members")).toMatch(/"replaced"/u);
+
+      // the next turn names study-b, a dataset row of that table and a cohort's name: the dataset is kept
+      const ofDataset =
+        'ast_version: 1\nname: study-b with site-1\nscheme: default\nsets:\n  here: {grain: stack, where: [["=", {}, ["field", {}, "dataset"], "study-b"]]}\n  there: {grain: stack, where: [["=", {}, ["field", {}, "dataset"], "site-1"]]}\n  found: {grain: subject, has: [{set: here, min: 1}, {set: there, min: 1}]}\nkeep: [found]\nout: {set: found, level: count}\n';
+      play([
+        { tool: "query_draft", args: { text: ofDataset } },
+        { text: "All 24 subjects of study-b also have files in site-1 (document 812)." },
+      ]);
+      await h.read(
+        await h.dispatch("Aren't study-b and site-1 the same subjects? Why you count them extra?"),
+      );
+      expect(turnOf("oc-members").readings).toEqual([{ name: "study-b", as: "dataset", kept: true }]);
+      expect(appended(seen[0])).toMatch(/The turn before showed study-b as a dataset/u);
+      expect(lastResult(seen[1])).toMatchObject({ document: 812 });
+    } finally {
+      for (const k of ["joined", "tiers", "shared"]) delete (a as Record<string, unknown>)[k];
+      CATALOG.epoch = 3;
     }
   }, 60_000);
 });

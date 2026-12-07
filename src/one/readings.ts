@@ -47,6 +47,8 @@ export interface NamesRead {
   keptCohorts: string[];
   /** The shared names the words call a dataset. */
   asDataset: string[];
+  /** The shared names the turn before showed as a dataset, which the words do not call a cohort: read as the dataset. */
+  shown: string[];
   /** How the turn reads each shared name: what a draft is held to. */
   readings: TurnState["readings"];
 }
@@ -62,13 +64,15 @@ export function readNames(
   message: string,
   list: readonly DatasetFact[],
   cohortNames: readonly string[],
-  convo: Pick<ConversationState, "datasets" | "cohorts">,
+  convo: Pick<ConversationState, "datasets" | "cohorts"> & Partial<Pick<ConversationState, "shown">>,
   follows: boolean,
 ): NamesRead {
   const all = [...cohortNames, ...list.flatMap((x) => x.feeds ?? [])];
-  const shared = sharedReadings(message, list, all);
+  // a name the turn before showed as a dataset stays the dataset unless the words call it a cohort (2026-12-06)
+  const shared = sharedReadings(message, list, all, convo.shown?.names ?? []);
   const cohorts = shared.filter((r) => r.as === "cohort").map((r) => r.name);
-  const asDataset = shared.filter((r) => r.as === "dataset").map((r) => r.name);
+  const shown = shared.filter((r) => r.as === "dataset" && r.shown).map((r) => r.name);
+  const asDataset = shared.filter((r) => r.as === "dataset" && !r.shown).map((r) => r.name);
   const named = datasetsNamed(message, list).filter((x) => !cohorts.includes(x.name));
   if (named.length || cohorts.length) {
     convo.datasets = named.map((x) => x.name);
@@ -79,9 +83,12 @@ export function readNames(
       cohorts,
       keptCohorts: [],
       asDataset,
+      shown,
       readings: [
         ...cohorts.map((name) => ({ name, as: "cohort" as const, kept: false })),
         ...asDataset.map((name) => ({ name, as: "dataset" as const, kept: false })),
+        // held as a follow-up's reading: the words go on about the dataset the turn before showed
+        ...shown.map((name) => ({ name, as: "dataset" as const, kept: true })),
       ],
     };
   }
@@ -98,6 +105,7 @@ export function readNames(
     cohorts,
     keptCohorts,
     asDataset,
+    shown,
     readings: [
       ...keptCohorts.map((name) => ({ name, as: "cohort" as const, kept: true })),
       ...carried

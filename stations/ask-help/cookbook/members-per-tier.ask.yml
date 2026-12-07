@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# question: How many subjects of cohort A have usable images, how many only other data, and how many nothing but their IDs?
+# synthetic: written for the cookbook, not a gold of the bench
+ast_version: 1
+name: the members of cohort A per data tier
+scheme: default
+sets:
+  scope:  {grain: cohort, where: [["=", {}, ["field", {}, "name"], "ms-cohort-a"]]}
+  people: {grain: subject, of: scope}
+  # each member has one tier: usable_images, other_data or ids_only; the tiers add up to the members
+  per_tier:
+    grain: group
+    group: {of: people, by: [["field", {}, "data_tier"]]}
+    bind:
+      n_subjects: ["count", {set: people}]
+keep: [per_tier]
+out:
+  set: per_tier
+  level: aggregate
+  columns:
+    - ["field", {}, "data_tier"]
+    - ["field", {}, "n_subjects"]
+  order: [[["field", {}, "n_subjects"], desc]]

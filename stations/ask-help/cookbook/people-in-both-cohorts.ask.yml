@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# question: How many people are members of both cohort A and cohort B?
+# synthetic: written for the cookbook, not a gold of the bench
+ast_version: 1
+name: people in both cohorts
+scheme: default
+params:
+  cohorts: {type: list, value: [ms-cohort-a, ms-cohort-b]}
+sets:
+  scope:  {grain: cohort, where: [["in", {}, ["field", {}, "name"], ["param", {}, "cohorts"]]]}
+  people: {grain: subject, of: scope}
+  # a member of both is two rows of people, one a membership: grouped by the subject's code, one row a person
+  each:
+    grain: group
+    group: {of: people, by: [["field", {}, "code"]]}
+    bind:
+      n_cohorts: ["count", {set: people}]
+    where: [[">=", {}, ["field", {}, "n_cohorts"], 2]]
+keep: [each]
+out: {set: each, level: count}

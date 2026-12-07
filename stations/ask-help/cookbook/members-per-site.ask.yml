@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# question: How many sites does cohort A have, and how many subjects per site?
+# synthetic: written for the cookbook, not a gold of the bench
+ast_version: 1
+name: the members of cohort A per site
+scheme: default
+sets:
+  scope:  {grain: cohort, where: [["=", {}, ["field", {}, "name"], "ms-cohort-a"]]}
+  people: {grain: subject, of: scope}
+  # a site is how a member joined: the dataset whose bring-in added them, or by_hand. Every member once, with
+  # images or not; never the stacks grouped by dataset, which drops the members with no usable image
+  per_site:
+    grain: group
+    group: {of: people, by: [["field", {}, "joined_through"]]}
+    bind:
+      n_subjects: ["count", {set: people}]
+keep: [per_site]
+out:
+  set: per_site
+  level: aggregate
+  columns:
+    - ["field", {}, "joined_through"]
+    - ["field", {}, "n_subjects"]
+  order: [[["field", {}, "n_subjects"], desc]]

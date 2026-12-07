@@ -69,13 +69,18 @@ export const TOLD_NOTHING: Told = {
   cohorts: null,
 };
 
-/** The summary's cohort lines, as `renderCatalog` writes them. */
-const COHORT_LINE = /^Cohorts (?:\(by name\)|in the order they were made):/u;
+/**
+ * The summary's cohort lines, as `renderCatalog` writes them: the list by name, or the line above the cohorts and
+ * one line a cohort where the catalog says how members joined (2026-12-06); the order they were made in; and the
+ * registry's distinct subjects, which move with every bring-in as the members do.
+ */
+const COHORT_LINE =
+  /^(?:Cohorts (?:\(by name\)|in the order they were made)|Cohorts, one line each|Cohort \S[^:]*:|Subjects in the registry in all\b)/u;
 
 /**
  * The summary apart from its cohort lines, and those lines (2026-12-05). The summary is read again each turn; its
  * cohorts' member counts move with every subject a dataset brings in, the rest only when the registry's shape or the
- * pack does, so a count that moved tells the two lines again and not the whole summary.
+ * pack does, so a count that moved tells the cohort lines again and not the whole summary.
  */
 export function cohortsApart(summary: string): { rest: string; cohorts: string } {
   const lines = summary.split("\n");
